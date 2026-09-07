@@ -32,11 +32,35 @@ const ADMIN_EMAIL = 'abbas.hayat@al-ghurair.com';
 // Reads require an authenticated user with the right permission flag
 // (enforced in storage.rules). Returns { text, updated } where `updated`
 // is a Date taken from the object's metadata.
+// Downloaded with fetch() rather than getBlob(). getBlob() issues an XHR that
+// fails on larger objects — data.json at 12.7 MB failed every attempt, retried
+// for the SDK's full 2-minute budget and threw storage/retry-limit-exceeded,
+// while a plain fetch() of the same object completes in ~3 s. tickets.json at
+// 4.3 MB still worked, so the symptom only appears once an extract grows.
+//
+// This is NOT getDownloadURL(): that mints a token that bypasses storage.rules.
+// Here the Firebase ID token is sent as the Authorization header, so the rules
+// are still evaluated server-side exactly as they were for getBlob().
 async function fetchPrivateText(path) {
   const r = storageRef(storage, path);
-  const [blob, meta] = await Promise.all([getBlob(r), getMetadata(r)]);
+  const user = auth.currentUser;
+  if (!user) {
+    const err = new Error('Not signed in.');
+    err.code = 'storage/unauthenticated';
+    throw err;
+  }
+  const [token, meta] = await Promise.all([user.getIdToken(), getMetadata(r)]);
+  const url = 'https://firebasestorage.googleapis.com/v0/b/'
+            + firebaseConfig.storageBucket
+            + '/o/' + encodeURIComponent(path) + '?alt=media';
+  const resp = await fetch(url, { headers: { Authorization: 'Firebase ' + token } });
+  if (!resp.ok) {
+    const err = new Error('Storage download failed: HTTP ' + resp.status);
+    err.code = 'storage/http-' + resp.status;
+    throw err;
+  }
   return {
-    text: await blob.text(),
+    text: await resp.text(),
     updated: meta.updated ? new Date(meta.updated) : null
   };
 }
