@@ -107,10 +107,15 @@
   };
   /* ------------------------------------------------------------------ */
 
-  // ?action=write-review is officially supported and opens the review composer.
+  // ?action=write-review is officially supported, but it ONLY reaches the review
+  // composer when the App Store *app* handles the link. An https:// link opened
+  // from an email webview gets rendered as an in-app App Store card instead,
+  // which silently drops the parameter and shows the plain product page.
+  // itms-apps:// forces the real App Store app, so the parameter survives.
   // No country code in the path: Apple routes users to their own storefront,
   // and hardcoding one shows "not available in your region" to everyone else.
-  var IOS_URL = "https://apps.apple.com/app/id" + CONFIG.appleId + "?action=write-review";
+  var IOS_APP_URL = "itms-apps://apps.apple.com/app/id" + CONFIG.appleId + "?action=write-review";
+  var IOS_WEB_URL = "https://apps.apple.com/app/id" + CONFIG.appleId + "?action=write-review";
 
   // market:// opens the Play Store app directly; showAllReviews jumps to the
   // ratings section. The https form is the fallback for webviews and desktop.
@@ -135,7 +140,10 @@
   var redirecting = document.getElementById("redirecting");
   var fallbackMsg = document.getElementById("fallback-msg");
 
-  iosBtn.href = IOS_URL;
+  // On a device, the button uses the app scheme too: a real tap is a user
+  // gesture, the most reliable way to open the composer if the redirect failed.
+  // On desktop the scheme is meaningless, so link to the web listing instead.
+  iosBtn.href = isIOS ? IOS_APP_URL : IOS_WEB_URL;
   androidBtn.href = ANDROID_WEB_URL;
 
   function showFallback(message) {
@@ -145,12 +153,14 @@
   }
 
   if (isIOS) {
-    // Universal Link: iOS hands this straight to the App Store app.
-    window.location.replace(IOS_URL);
-    // If we're still here after 2.5s the handoff didn't happen — show the button.
+    // Try the App Store app first. Safari can block a scheme navigation that
+    // isn't user-initiated, which is what the fallback button below is for.
+    window.location.href = IOS_APP_URL;
     setTimeout(function () {
-      if (!document.hidden) { showFallback("Tap below to open the App Store."); }
-    }, 2500);
+      if (document.hidden) { return; }   // App Store opened, page backgrounded
+      // Still here: show a button the user taps, which counts as a gesture.
+      showFallback("Tap below to open the App Store.");
+    }, 1500);
 
   } else if (isAndroid) {
     // Try the native scheme first. Some in-app browsers block it silently.
