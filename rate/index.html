@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Rate EQARCOM</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #222222;
+    --muted: #777777;
+    --btn-bg: #111111;
+    --btn-fg: #ffffff;
+    --border: #e2e2e2;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141414;
+      --fg: #f0f0f0;
+      --muted: #9a9a9a;
+      --btn-bg: #f0f0f0;
+      --btn-fg: #141414;
+      --border: #333333;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    padding: 24px 16px;
+    text-align: center;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 420px; width: 100%; }
+  h1 { font-size: 20px; margin: 0 0 8px; font-weight: 600; }
+  p  { font-size: 14px; line-height: 1.5; color: var(--muted); margin: 0 0 24px; }
+  .btn {
+    display: block;
+    padding: 14px 20px;
+    background: var(--btn-bg);
+    color: var(--btn-fg);
+    text-decoration: none;
+    border-radius: 8px;
+    font-size: 15px;
+    font-weight: 600;
+    margin: 0 0 12px;
+  }
+  .btn.secondary {
+    background: transparent;
+    color: var(--fg);
+    border: 1px solid var(--border);
+  }
+  /* Fallback UI stays hidden until JS decides it's needed, or JS fails. */
+  #fallback { display: none; }
+  #fallback.show { display: block; }
+  .spinner {
+    width: 22px; height: 22px; margin: 0 auto;
+    border: 2px solid var(--border);
+    border-top-color: var(--fg);
+    border-radius: 50%;
+    animation: spin .7s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <h1>Thanks for rating EQARCOM</h1>
+
+  <div id="redirecting">
+    <p>Opening the store&hellip;</p>
+    <div class="spinner" role="status" aria-label="Redirecting"></div>
+  </div>
+
+  <div id="fallback">
+    <p id="fallback-msg">Choose your device to leave a rating.</p>
+    <a class="btn" id="ios-btn" href="#">Rate on the App Store</a>
+    <a class="btn secondary" id="android-btn" href="#">Rate on Google Play</a>
+  </div>
+</div>
+
+<noscript>
+  <style>#redirecting { display: none; } #fallback { display: block; }</style>
+</noscript>
+
+<script>
+(function () {
+  "use strict";
+
+  /* ------------------------------------------------------------------ *
+   * CONFIG — the only two values you need to fill in.
+   * ------------------------------------------------------------------ */
+  var CONFIG = {
+    // App Store Connect > your app > App Information > "Apple ID" (9-10 digits)
+    appleId: "6446106099",
+    // Play Console > your app > the ?id= value in the URL, e.g. com.eqarcom.tenant
+    androidPackage: "com.app.eqarcomplus"
+  };
+  /* ------------------------------------------------------------------ */
+
+  // ?action=write-review is officially supported and opens the review composer.
+  // No country code in the path: Apple routes users to their own storefront,
+  // and hardcoding one shows "not available in your region" to everyone else.
+  var IOS_URL = "https://apps.apple.com/app/id" + CONFIG.appleId + "?action=write-review";
+
+  // market:// opens the Play Store app directly; showAllReviews jumps to the
+  // ratings section. The https form is the fallback for webviews and desktop.
+  var ANDROID_APP_URL = "market://details?id=" + CONFIG.androidPackage + "&showAllReviews=true";
+  var ANDROID_WEB_URL = "https://play.google.com/store/apps/details?id=" + CONFIG.androidPackage + "&showAllReviews=true";
+
+  var ua = navigator.userAgent || navigator.vendor || "";
+
+  var isAndroid = /android/i.test(ua);
+
+  // iPadOS 13+ reports itself as a Mac, so touch points are the only tell.
+  var isIPadOS = !isAndroid
+    && /Mac/i.test(ua)
+    && typeof navigator.maxTouchPoints === "number"
+    && navigator.maxTouchPoints > 1;
+
+  var isIOS = (/iPad|iPhone|iPod/i.test(ua) && !window.MSStream) || isIPadOS;
+
+  var iosBtn = document.getElementById("ios-btn");
+  var androidBtn = document.getElementById("android-btn");
+  var fallback = document.getElementById("fallback");
+  var redirecting = document.getElementById("redirecting");
+  var fallbackMsg = document.getElementById("fallback-msg");
+
+  iosBtn.href = IOS_URL;
+  androidBtn.href = ANDROID_WEB_URL;
+
+  function showFallback(message) {
+    if (message) { fallbackMsg.textContent = message; }
+    redirecting.style.display = "none";
+    fallback.className = "show";
+  }
+
+  if (isIOS) {
+    // Universal Link: iOS hands this straight to the App Store app.
+    window.location.replace(IOS_URL);
+    // If we're still here after 2.5s the handoff didn't happen — show the button.
+    setTimeout(function () {
+      if (!document.hidden) { showFallback("Tap below to open the App Store."); }
+    }, 2500);
+
+  } else if (isAndroid) {
+    // Try the native scheme first. Some in-app browsers block it silently.
+    window.location.href = ANDROID_APP_URL;
+    setTimeout(function () {
+      if (document.hidden) { return; }   // Play Store opened, page backgrounded
+      window.location.replace(ANDROID_WEB_URL);
+      setTimeout(function () {
+        if (!document.hidden) { showFallback("Tap below to open Google Play."); }
+      }, 2000);
+    }, 1200);
+
+  } else {
+    // Desktop, or something we can't identify. Never guess — show both.
+    showFallback("Open this link on your phone, or choose your store below.");
+  }
+})();
+</script>
+
+</body>
+</html>
