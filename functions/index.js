@@ -5,7 +5,8 @@
 //   Authorization: Bearer <Firebase ID token>
 // The EQARCOM access ids never reach the browser: they live in the
 // EQARCOM_ACCESS_IDS secret as JSON, e.g. {"eqarat":"<access id>"}, keyed by
-// the property's `apiOrg` field (default "eqarat").
+// the property's `apiOrg` field (default "eqarat"). A bare access id (no JSON)
+// is accepted as the "eqarat" one.
 //
 // Deploy:  firebase functions:secrets:set EQARCOM_ACCESS_IDS
 //          firebase deploy --only functions
@@ -14,6 +15,15 @@ const { onRequest } = require('firebase-functions/v2/https');
 const { defineSecret } = require('firebase-functions/params');
 const admin = require('firebase-admin');
 const { handle } = require('./inventory');
+
+// The secret is either JSON keyed by org ({"eqarat":"…","shamal":"…"}) or a
+// single bare access id, which is taken as the "eqarat" one.
+function parseAccessIds(value) {
+  const v = String(value || '').trim();
+  if (!v) return {};
+  if (v.startsWith('{')) return JSON.parse(v);
+  return { eqarat: v };
+}
 
 admin.initializeApp();
 const db = admin.firestore();
@@ -34,7 +44,7 @@ exports.inventoryUnits = onRequest({
       verifyToken: (t) => admin.auth().verifyIdToken(t, true),
       getUser: async (email) => { const s = await db.doc('users/' + email).get(); return s.exists ? s.data() : null; },
       getProperty: async (id) => { const s = await db.doc('inventory_properties/' + id).get(); return s.exists ? s.data() : null; },
-      accessIds: () => JSON.parse(ACCESS_IDS.value() || '{}'),
+      accessIds: () => parseAccessIds(ACCESS_IDS.value()),
       fetchImpl: fetch
     });
     res.set('Cache-Control', 'private, no-store').json(out);
