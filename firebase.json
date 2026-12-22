@@ -15,7 +15,22 @@
       "*.md",
       "data.json",
       "tickets.json",
-      "eqarat_data.js"
+      "eqarat_data.js",
+      "functions/**",
+      "security-tests/**",
+      "_config.yml"
     ]
-  }
+  },
+  "functions": [
+    {
+      "source": "functions",
+      "codebase": "default",
+      "ignore": [
+        "node_modules",
+        ".git",
+        "firebase-debug.log",
+        "*.local"
+      ]
+    }
+  ]
 }

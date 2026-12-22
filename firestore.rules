@@ -2,31 +2,50 @@ rules_version = '2';
 
 // Firestore Security Rules for EQARCOM Dashboard
 // Deploy with:  firebase deploy --only firestore:rules
+//
+// Security model (see SECURITY_RUNBOOK.md, "Unit Inventory"):
+//   • A user can read only their own users/{email} document (admin: all).
+//     There is no pre-login lookup: registration creates the login first and
+//     then marks the invitation as used.
+//   • External owners (users/{email}.external == true) can read even their
+//     own document only after verifying their email, so a login created by
+//     someone else for an invited owner's address gets nothing.
+//   • Registries (organisations, inventory properties) are readable only by
+//     the people they concern, so no one can enumerate other clients or
+//     other properties.
 
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // ── Helpers ──
+    function signedIn() { return request.auth != null && request.auth.token.email != null; }
+    function isRootAdmin() { return signedIn() && request.auth.token.email == 'abbas.hayat@al-ghurair.com'; }
+    function me() { return get(/databases/$(database)/documents/users/$(request.auth.token.email)).data; }
+    function enabled() { return signedIn() && me().get('enabled', false) == true; }
+    function isAdmin() { return isRootAdmin() || (enabled() && me().get('isAdmin', false) == true); }
+    function isExternal() { return me().get('external', false) == true; }
+    function verified() { return request.auth.token.email_verified == true; }
+
     // ── Users collection ──
     match /users/{email} {
 
-      // Single-doc reads (`get`) are permitted for the registration
-      // lookup flow, which must run before the user can authenticate.
-      // Collection enumeration (`list`) is restricted to admins to
-      // prevent user roster harvesting.
-      allow get:  if true;
-      allow list: if request.auth != null
-                  && request.auth.token.email == 'abbas.hayat@al-ghurair.com';
+      // Own document only (external owners: once their email is verified).
+      // Collection enumeration (`list`) is admin only.
+      allow get:  if isRootAdmin()
+                  || (signedIn() && request.auth.token.email == email
+                      && (resource.data.get('external', false) != true || verified()));
+      allow list: if isRootAdmin();
 
       // Admin has full write access to all user documents.
-      allow write: if request.auth != null
-                   && request.auth.token.email == 'abbas.hayat@al-ghurair.com';
+      allow write: if isRootAdmin();
 
       // Users can update ONLY safe fields on their own document:
       //   registered, uid  — set during registration
       //   lastVisited      — set on each login
-      // Cannot change: isAdmin, payments, serviceBookings, managementDashboard,
-      //                allowedOrgs, managementOrgs, enabled, name, email
-      allow update: if request.auth != null
+      // Cannot change: isAdmin, external, payments, serviceBookings,
+      //   managementDashboard, unitInventory, allowedOrgs, managementOrgs,
+      //   inventoryProperties, enabled, name, email
+      allow update: if signedIn()
                     && request.auth.token.email == email
                     && request.resource.data.diff(resource.data).affectedKeys()
                        .hasOnly(['registered', 'uid', 'lastVisited']);
@@ -35,12 +54,29 @@ service cloud.firestore {
     // ── Management Overview organisations ──
     // Registry of organisations that have a Management Overview extract.
     // Doc id = org slug (e.g. "eqarat"); data = { id, name, createdAt }.
-    // Any signed-in user may read it (the overview page needs display names
-    // for the orgs they are assigned). Only the admin may create/modify.
+    // Readable by admins and internal users with the Management Overview
+    // permission (the page needs display names). Never by external owners.
     match /management_orgs/{orgId} {
-      allow read:  if request.auth != null;
-      allow write: if request.auth != null
-                   && request.auth.token.email == 'abbas.hayat@al-ghurair.com';
+      allow read:  if isAdmin()
+                   || (enabled() && !isExternal() && me().get('managementDashboard', false) == true);
+      allow write: if isRootAdmin();
+    }
+
+    // ── Unit Inventory properties ──
+    // Registry of properties shown on /inventory.
+    // Doc id = property slug (e.g. "ifza-tower");
+    // data = { id, name, sourceName, location, apiOrg, createdAt }.
+    // A user may read ONLY the properties assigned to them (single `get`),
+    // with a verified email. Listing the registry is admin only.
+    // The unit data itself is served by the inventoryUnits function and
+    // (backup) protected in storage.rules.
+    match /inventory_properties/{propId} {
+      allow get:  if isAdmin()
+                  || (enabled() && verified()
+                      && me().get('unitInventory', false) == true
+                      && propId in me().get('inventoryProperties', []));
+      allow list: if isAdmin();
+      allow write: if isRootAdmin();
     }
 
     // ── Deny everything else by default ──

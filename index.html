@@ -83,7 +83,14 @@
     onAuthStateChanged(auth, async function(user) {
       if (!user) return;
       try {
-        var ud = await getDoc(doc(db, 'users', user.email.toLowerCase()));
+        var ud;
+        try { ud = await getDoc(doc(db, 'users', user.email.toLowerCase())); }
+        catch (readErr) {
+          // External owners can't read their record until their email is
+          // verified; the inventory page walks them through that.
+          if (readErr && readErr.code === 'permission-denied' && !user.emailVerified) { window.location.href = 'inventory/'; return; }
+          throw readErr;
+        }
         if (!ud.exists() || !ud.data().enabled) {
           // Deleted or disabled user — sign out silently, stay on login
           await signOut(auth);
@@ -96,6 +103,8 @@
           window.location.href = 'service-bookings.html';
         } else if (d.managementDashboard) {
           window.location.href = 'overview.html';
+        } else if (d.unitInventory === true) {
+          window.location.href = 'inventory/';
         } else {
           window.location.href = 'dashboard.html';
         }
@@ -117,7 +126,12 @@
       try {
         var cred = await signInWithEmailAndPassword(auth, email, password);
         // Check if user exists and is enabled in Firestore
-        var userDoc = await getDoc(doc(db, 'users', email));
+        var userDoc;
+        try { userDoc = await getDoc(doc(db, 'users', email)); }
+        catch (readErr) {
+          if (readErr && readErr.code === 'permission-denied' && !cred.user.emailVerified) { window.location.href = 'inventory/'; return; }
+          throw readErr;
+        }
         if (!userDoc.exists() || !userDoc.data().enabled) {
           await signOut(auth);
           errorEl.textContent = 'Invalid email or password.';
@@ -133,6 +147,8 @@
           window.location.href = 'service-bookings.html';
         } else if (userData.managementDashboard) {
           window.location.href = 'overview.html';
+        } else if (userData.unitInventory === true) {
+          window.location.href = 'inventory/';
         } else {
           window.location.href = 'dashboard.html';
         }

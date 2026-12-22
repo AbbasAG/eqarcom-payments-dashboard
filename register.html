@@ -104,16 +104,15 @@
 
   <script type="module">
     import {
-      auth, db, ADMIN_EMAIL,
+      auth, db,
       createUserWithEmailAndPassword, signOut,
-      doc, getDoc, setDoc, updateDoc
+      doc, updateDoc
     } from './firebase-init.js';
 
     var errorEl = document.getElementById('error-msg');
     var successEl = document.getElementById('success-msg');
     var emailForm = document.getElementById('email-form');
     var registerForm = document.getElementById('register-form');
-    var lookupBtn = document.getElementById('lookup-btn');
 
     function showError(msg) {
       errorEl.textContent = msg;
@@ -125,56 +124,18 @@
       successEl.style.display = 'none';
     }
 
-    // Step 1: Look up email in Firestore
-    emailForm.addEventListener('submit', async function(e) {
+    // Step 1: collect the email. User records are private (firestore.rules),
+    // so nothing is looked up before sign-in; the invitation is checked in
+    // step 2, right after the login is created.
+    document.getElementById('reg-name').closest('.form-group').style.display = 'none';
+    emailForm.addEventListener('submit', function(e) {
       e.preventDefault();
       hideMessages();
-      lookupBtn.disabled = true;
-      lookupBtn.textContent = 'Checking\u2026';
-
       var email = document.getElementById('email').value.trim().toLowerCase();
-
-      try {
-        var userDoc = await getDoc(doc(db, 'users', email));
-
-        // Admin bootstrap: if admin email and no doc exists, auto-create it
-        if (!userDoc.exists() && email === ADMIN_EMAIL) {
-          await setDoc(doc(db, 'users', email), {
-            name: 'Abbas Hayat',
-            email: email,
-            enabled: true,
-            isAdmin: true,
-            registered: false
-          });
-          userDoc = await getDoc(doc(db, 'users', email));
-        }
-
-        if (!userDoc.exists()) {
-          showError('No account found for this email. Contact your administrator.');
-          lookupBtn.disabled = false;
-          lookupBtn.textContent = 'Continue';
-          return;
-        }
-
-        if (userDoc.data().registered) {
-          showError('This email is already registered. Please login instead.');
-          lookupBtn.disabled = false;
-          lookupBtn.textContent = 'Continue';
-          return;
-        }
-
-        // Show step 2
-        document.getElementById('reg-name').value = userDoc.data().name;
-        document.getElementById('reg-email').value = email;
-        emailForm.style.display = 'none';
-        registerForm.style.display = 'block';
-        hideMessages();
-      } catch (err) {
-        showError('Something went wrong. Please try again.');
-        console.error(err);
-        lookupBtn.disabled = false;
-        lookupBtn.textContent = 'Continue';
-      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { showError('Please enter a valid email address.'); return; }
+      document.getElementById('reg-email').value = email;
+      emailForm.style.display = 'none';
+      registerForm.style.display = 'block';
     });
 
     // Step 2: Create Firebase Auth account + update Firestore
@@ -201,10 +162,19 @@
 
       try {
         var cred = await createUserWithEmailAndPassword(auth, email, password);
-        await updateDoc(doc(db, 'users', email), {
-          registered: true,
-          uid: cred.user.uid
-        });
+        try {
+          // Only succeeds when an invitation exists for this email (rules).
+          await updateDoc(doc(db, 'users', email), {
+            registered: true,
+            uid: cred.user.uid
+          });
+        } catch (inviteErr) {
+          await cred.user.delete().catch(function() { return signOut(auth); });
+          showError('No account found for this email. Contact your administrator.');
+          registerBtn.disabled = false;
+          registerBtn.textContent = 'Create Account';
+          return;
+        }
         await signOut(auth);
 
         // Show success

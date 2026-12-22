@@ -16,14 +16,22 @@ service firebase.storage {
         /databases/(default)/documents/users/$(request.auth.token.email)
       ).data;
     }
-    // Email verification is not enforced by the registration flow,
-    // and users are admin-provisioned, so a valid auth token is sufficient.
+    // Internal users are admin-provisioned and a valid auth token is enough.
+    // External owners (users/{email}.external == true) are never allowed the
+    // internal extracts, whatever their other flags say (payments and
+    // serviceBookings default to ON when missing), and their Unit Inventory
+    // access additionally requires a verified email.
     function isSignedIn()  { return request.auth != null && request.auth.token.email != null; }
-    function isEnabled()   { return isSignedIn() && userDoc().enabled == true; }
-    function isAdmin()     { return isEnabled() && userDoc().isAdmin == true; }
-    function hasPayments() { return isEnabled() && (isAdmin() || userDoc().payments != false); }
-    function hasBookings() { return isEnabled() && (isAdmin() || userDoc().serviceBookings != false); }
-    function hasOverview() { return isEnabled() && (isAdmin() || userDoc().managementDashboard == true); }
+    // Fields are read with .get(field, default) so a record missing a field
+    // evaluates cleanly instead of erroring. Defaults keep today's effective
+    // behaviour: a missing switch means OFF (nothing is widened).
+    function isEnabled()   { return isSignedIn() && userDoc().get('enabled', false) == true; }
+    function isAdmin()     { return isEnabled() && userDoc().get('isAdmin', false) == true; }
+    function isExternal()  { return userDoc().get('external', false) == true; }
+    function isInternal()  { return isEnabled() && !isExternal(); }
+    function hasPayments() { return isInternal() && (isAdmin() || userDoc().get('payments', false) != false); }
+    function hasBookings() { return isInternal() && (isAdmin() || userDoc().get('serviceBookings', false) != false); }
+    function hasOverview() { return isInternal() && (isAdmin() || userDoc().get('managementDashboard', false) == true); }
 
     // Management Overview is additionally scoped per organisation.
     // users/{email}.managementOrgs is a list of org ids the user may read.
@@ -37,6 +45,20 @@ service firebase.storage {
             && userDoc().managementOrgs.hasAny([orgId]))
           || (!userDoc().keys().hasAny(['managementOrgs']) && orgId == 'eqarat')
         )
+      );
+    }
+
+    // Unit Inventory is scoped per property. It is OFF unless the user doc
+    // says unitInventory == true (no legacy default-on), the email is
+    // verified, and the property id is in users/{email}.inventoryProperties.
+    // Admins bypass the check.
+    function hasInventoryProperty(propId) {
+      return isAdmin() || (
+        isEnabled()
+        && request.auth.token.email_verified == true
+        && userDoc().get('unitInventory', false) == true
+        && userDoc().get('inventoryProperties', []) is list
+        && userDoc().get('inventoryProperties', []).hasAny([propId])
       );
     }
 
@@ -64,6 +86,16 @@ service firebase.storage {
     // that specific organisation.
     match /private/overview/{orgId}/data.json {
       allow read:  if hasOverviewOrg(orgId);
+      allow write: if isAdmin() && isReasonableSize()
+                   && request.resource.contentType.matches('application/json.*');
+    }
+
+    // ─── Unit Inventory: one units file per property ────────────
+    // private/inventory/{propId}/units.json — unit list for that property
+    // (no tenant or lease data). Read requires the Unit Inventory permission
+    // AND that specific property.
+    match /private/inventory/{propId}/units.json {
+      allow read:  if hasInventoryProperty(propId);
       allow write: if isAdmin() && isReasonableSize()
                    && request.resource.contentType.matches('application/json.*');
     }

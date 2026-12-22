@@ -294,6 +294,7 @@
     <a href="dashboard.html" class="tab-link active">Payments</a>
     <a href="service-bookings.html" id="bookings-tab" class="tab-link" style="display:none;">Service Bookings</a>
     <a href="overview.html" id="overview-tab" class="tab-link" style="display:none;">Management Overview</a>
+    <a href="inventory/" id="inventory-tab" class="tab-link" style="display:none;">Unit Inventory</a>
   </div>
 
   <div class="main">
@@ -1358,6 +1359,8 @@
             window.location.href = 'service-bookings.html';
           } else if (userData.managementDashboard) {
             window.location.href = 'overview.html';
+          } else if (userData.unitInventory === true) {
+            window.location.href = 'inventory/';
           } else {
             await signOut(auth);
             window.location.href = 'index.html';
@@ -1370,6 +1373,9 @@
         }
         if (userData.managementDashboard || userData.isAdmin) {
           document.getElementById('overview-tab').style.display = 'inline-flex';
+        }
+        if (userData.unitInventory === true || userData.isAdmin) {
+          document.getElementById('inventory-tab').style.display = 'inline-flex';
         }
         if (userData.isAdmin) {
           document.getElementById('admin-link').style.display = 'inline-flex';

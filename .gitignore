@@ -13,3 +13,6 @@ eqarat_data.js
 # Firebase CLI working files
 .firebase/
 firebase-debug.log
+
+# Cloud Functions dependencies
+functions/node_modules/

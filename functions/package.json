@@ -1,0 +1,11 @@
+{
+  "name": "eqdashboards-functions",
+  "private": true,
+  "description": "Server-side helpers for eqdashboards.com (live Unit Inventory from the EQARCOM open API)",
+  "main": "index.js",
+  "engines": { "node": "22" },
+  "dependencies": {
+    "firebase-admin": "^13.0.0",
+    "firebase-functions": "^6.1.0"
+  }
+}

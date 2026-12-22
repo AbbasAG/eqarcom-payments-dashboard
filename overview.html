@@ -238,6 +238,7 @@ th.num { text-align: right; }
   <a href="dashboard.html" id="payments-tab" class="tab-link" style="display:none;">Payments</a>
   <a href="service-bookings.html" id="bookings-tab" class="tab-link" style="display:none;">Service Bookings</a>
   <a href="overview.html" class="tab-link active">Management Overview</a>
+  <a href="inventory/" id="inventory-tab" class="tab-link" style="display:none;">Unit Inventory</a>
 </div>
 
 <div class="main">
@@ -1186,7 +1187,8 @@ function generatePDF() {
 
       // Check managementDashboard permission
       if (!userData.managementDashboard && !userData.isAdmin) {
-        window.location.href = 'dashboard.html';
+        window.location.href = (userData.payments === false && userData.serviceBookings === false && userData.unitInventory === true)
+          ? 'inventory/' : 'dashboard.html';
         return;
       }
 
@@ -1199,6 +1201,9 @@ function generatePDF() {
       }
       if (userData.serviceBookings !== false || userData.isAdmin) {
         document.getElementById('bookings-tab').style.display = 'inline-flex';
+      }
+      if (userData.unitInventory === true || userData.isAdmin) {
+        document.getElementById('inventory-tab').style.display = 'inline-flex';
       }
       document.body.classList.add('authenticated');
 

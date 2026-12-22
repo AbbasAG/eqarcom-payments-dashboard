@@ -1,0 +1,14 @@
+# GitHub Pages (Jekyll) build settings for eqdashboards.com.
+# Keep internal docs, security rules, server code and tests off the public
+# website. (They are still in the GitHub repo, which is public.)
+exclude:
+  - SECURITY_RUNBOOK.md
+  - firestore.rules
+  - storage.rules
+  - firebase.json
+  - functions
+  - security-tests
+  - node_modules
+  - vendor
+  - Gemfile
+  - Gemfile.lock

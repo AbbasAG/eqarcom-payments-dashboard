@@ -137,3 +137,67 @@ These are not blocking Item 1 but should be scheduled:
 - **Security issue disclosure:** create `/.well-known/security.txt`
   before publishing externally.
 - **Firebase console:** <https://console.firebase.google.com/project/eqarcom-dashboard>
+
+---
+
+## Unit Inventory (owner-facing, `/inventory`)
+
+Modern, co-branded (Eqarat + EQARCOM) unit inventory for external property
+owners. Same Firebase accounts as the internal dashboards.
+
+| Piece | Where |
+|---|---|
+| Page (sign-in, first-time setup, password reset, inventory) | `inventory/index.html` |
+| Live data | Cloud Function `inventoryUnits` (`functions/`), calls EQARCOM `getAllUnits` server-side and returns only the requested property's units |
+| EQARCOM access ids | Secret `EQARCOM_ACCESS_IDS` (JSON, e.g. `{"eqarat":"…"}`), keyed by the property's `apiOrg`. Never in the browser or the repo |
+| Property registry | Firestore `inventory_properties/{id}` (`name`, `sourceName`, `location`, `apiOrg`) |
+| Backup snapshot (optional) | Storage `private/inventory/{id}/units.json`, uploaded from User Management; shown only when the live call fails |
+| Access | `users/{email}.unitInventory == true` **and** the property id in `inventoryProperties` (admins see all). Off unless set — no legacy default-on |
+
+External owners: add them with **External owner — Unit Inventory only** ticked
+(sets `external: true` and every internal dashboard explicitly off), then
+Edit → tick their property. They set their password at
+`eqdashboards.com/inventory` → *Set up your account* and must **verify their
+email** before anything loads.
+
+### Isolation guarantees (an owner must never see another property)
+
+Every check is enforced server-side; the page only mirrors them.
+
+| What an owner might try | What stops it |
+|---|---|
+| Call `inventoryUnits` with another property id | Function checks the id against `inventoryProperties` *before* looking the property up (same 403 whether or not it exists) |
+| Read the response and find other properties' units | Filter happens on the server by the admin-set `sourceName`; only that property's rows are returned |
+| See the EQARCOM access id | Lives only in the `EQARCOM_ACCESS_IDS` secret on the server |
+| Read another property's backup file in Storage | `storage.rules` → `hasInventoryProperty(propId)` |
+| Add a property to their own record | Users can only change `registered`, `uid`, `lastVisited` on their own doc |
+| Read other users' records (and their properties) | `users/{email}` readable only by its owner (and admin); no pre-login lookup |
+| List all properties / all client organisations | `inventory_properties`: `get` only for assigned ids, `list` admin only; `management_orgs`: internal Management Overview users and admins only |
+| Reach the internal extracts (payments, tickets, overview) | `external == true` blocks them in `storage.rules`, whatever the other flags say |
+| Set the password for an invited owner's email before they do | Owners need a **verified** email for their own record, the registry entry, the function and the backup file; the squatter can't verify an inbox they don't control. The real owner recovers with *Forgot password*, which also ends the squatter's sessions (function checks revoked tokens) |
+
+Residual risk: if someone pre-registers an invited address and the real owner
+then clicks the resulting verification email without ever trying to sign in,
+that login becomes verified. Keep the window short (invite and tell the owner
+the same day), and check **Registered** in User Management matches when the
+owner says they set up.
+
+Rules tests (local emulator, demo project, no real data):
+
+```bash
+cd security-tests && npm install && npm test
+```
+
+One-time setup (requires the Firebase project on the Blaze plan):
+
+```bash
+npm install -g firebase-tools
+firebase login
+firebase use eqarcom-dashboard
+firebase functions:secrets:set EQARCOM_ACCESS_IDS     # paste {"eqarat":"<Eqarat LLC production access id>"}
+firebase deploy --only functions,firestore:rules,storage
+```
+
+The stricter `users` / `management_orgs` rules also change the internal
+`register.html` flow (no lookup before sign-in). Deploy the rules and the site
+together.

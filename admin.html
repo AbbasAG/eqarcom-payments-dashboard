@@ -245,6 +245,10 @@
           <div class="modal-section-title">Organization Access — Management Overview</div>
           <div id="modal-mgmt-orgs"></div>
         </div>
+        <div class="modal-section">
+          <div class="modal-section-title">Property Access — Unit Inventory</div>
+          <div id="modal-inv-props"></div>
+        </div>
       </div>
       <div class="modal-status" id="modal-status"></div>
       <div class="modal-footer">
@@ -347,6 +351,45 @@
       </div>
     </div>
 
+    <!-- Unit Inventory Properties -->
+    <div class="card">
+      <h2>Unit Inventory — Properties</h2>
+      <p style="font-size:12px;color:#64748b;margin-bottom:16px;">
+        Owner-facing inventory at <a href="inventory/" style="color:#6FB1C9;">eqdashboards.com/inventory</a>.
+        Units load <strong>live</strong> from EQARCOM <strong>getAllUnits</strong> (server-side, filtered to the property
+        by <em>Property Name</em>), using the access id stored for the property's org key in the
+        <code>EQARCOM_ACCESS_IDS</code> secret. The upload below is the <strong>backup</strong>, shown only when the live
+        call fails: upload a getAllUnits response (.json) and only that property's rows are kept.
+        Users see only the properties assigned to them.
+      </p>
+
+      <form class="add-form" id="add-prop-form" style="margin-bottom:20px;">
+        <input type="text" id="new-prop-name" placeholder="Property name exactly as in EQARCOM (e.g. IFZA Tower)" required>
+        <input type="text" id="new-prop-location" placeholder="Location (optional, e.g. Dubai Silicon Oasis)">
+        <input type="text" id="new-prop-org" placeholder="Live API org key (default: eqarat)" style="max-width:220px;">
+        <button type="submit" class="add-btn" id="add-prop-btn">Add Property</button>
+      </form>
+      <div class="form-msg" id="prop-msg"></div>
+
+      <div class="table-scroll">
+        <table class="users-table" style="min-width:auto;">
+          <thead>
+            <tr>
+              <th>Property</th>
+              <th>Property ID</th>
+              <th>Units file</th>
+              <th>Last updated</th>
+              <th>Upload getAllUnits .json</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="props-tbody">
+            <tr class="loading-row"><td colspan="6">Loading properties&hellip;</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
     <!-- Add User -->
     <div class="card">
       <h2>Add New User</h2>
@@ -355,6 +398,10 @@
         <input type="email" id="new-email" placeholder="Email Address" required>
         <button type="submit" class="add-btn" id="add-btn">Add User</button>
       </form>
+      <label class="perm-check" style="margin-top:12px;">
+        <input type="checkbox" id="new-external">
+        External owner — Unit Inventory only (no Payments, Service Bookings or Management Overview)
+      </label>
       <div class="form-msg" id="form-msg"></div>
     </div>
 
@@ -430,6 +477,7 @@
         document.body.classList.add('authenticated');
         initUploads();
         await loadManagementOrgs();
+        await loadInventoryProps();
         loadUsers();
         fetchOrganizations();
       } catch (e) {
@@ -572,7 +620,8 @@
     const DASHBOARDS = [
       { key: 'payments', label: 'Payments', desc: 'Payment collections, rent analysis, processing fees' },
       { key: 'serviceBookings', label: 'Service Bookings', desc: 'Maintenance service bookings, categories, heatmap' },
-      { key: 'managementDashboard', label: 'Management Overview', desc: 'Units, leases, occupancy, expiry schedule' }
+      { key: 'managementDashboard', label: 'Management Overview', desc: 'Units, leases, occupancy, expiry schedule' },
+      { key: 'unitInventory', label: 'Unit Inventory', desc: 'Owner-facing unit list and stacking plan at /inventory (choose properties below)' }
     ];
 
     async function fetchOrganizations() {
@@ -756,6 +805,194 @@
       }
     });
 
+    // ── Unit Inventory properties ────────────────────────────────
+    // Firestore collection `inventory_properties`, doc id = slug.
+    // Data: { id, name, sourceName, location, createdAt }. `sourceName` is
+    // the Property Name as it appears in EQARCOM's getAllUnits response.
+    // Storage path for each property's units: private/inventory/{id}/units.json
+    const INV_PROPS_COLLECTION = 'inventory_properties';
+    let INV_PROPS = [];   // [{ id, name, sourceName, location }]
+
+    function invDataPath(id) { return 'private/inventory/' + id + '/units.json'; }
+
+    async function loadInventoryProps() {
+      try {
+        var snap = await getDocs(collection(db, INV_PROPS_COLLECTION));
+        var list = [];
+        snap.forEach(function(d) {
+          var data = d.data() || {};
+          list.push({ id: d.id, name: data.name || d.id, sourceName: data.sourceName || data.name || d.id, location: data.location || '', apiOrg: data.apiOrg || 'eqarat' });
+        });
+        list.sort(function(a, b) { return a.name.localeCompare(b.name); });
+        INV_PROPS = list;
+      } catch (e) {
+        console.error('Could not load inventory properties:', e);
+        INV_PROPS = [];
+      }
+      renderPropsTable();
+    }
+
+    function renderPropsTable() {
+      var tbody = document.getElementById('props-tbody');
+      tbody.innerHTML = '';
+      if (!INV_PROPS.length) {
+        tbody.innerHTML = '<tr class="loading-row"><td colspan="6">No properties yet. Add one above.</td></tr>';
+        return;
+      }
+      INV_PROPS.forEach(function(p) {
+        var tr = document.createElement('tr');
+        tr.dataset.path = invDataPath(p.id);
+        tr.innerHTML =
+          '<td><strong>' + escapeHtml(p.name) + '</strong>' +
+            (p.location ? '<div style="font-size:11px;color:#64748b;margin-top:2px;">' + escapeHtml(p.location) + '</div>' : '') + '</td>' +
+          '<td style="font-size:12px;color:#94a3b8;">' + escapeHtml(p.id) +
+            '<div style="font-size:11px;color:#64748b;margin-top:2px;">Live API org: ' + escapeHtml(p.apiOrg) + '</div></td>' +
+          '<td class="up-current">—</td>' +
+          '<td class="up-updated">—</td>' +
+          '<td>' +
+            '<input type="file" class="inv-input" accept=".json,application/json" hidden>' +
+            '<button type="button" class="edit-btn inv-btn">Choose &amp; Upload</button>' +
+          '</td>' +
+          '<td style="white-space:nowrap;">' +
+            '<a class="edit-btn" href="inventory/" target="_blank" rel="noopener" style="text-decoration:none;">Open</a>' +
+            '<button type="button" class="edit-btn prop-delete-btn" style="margin-left:6px;color:#ef4444;border-color:rgba(239,68,68,0.3);">Delete</button>' +
+          '</td>';
+        tbody.appendChild(tr);
+        bindPropRow(tr, p);
+        refreshInvMetadata(tr);
+      });
+    }
+
+    async function refreshInvMetadata(row) {
+      try {
+        var meta = await getMetadata(storageRef(storage, row.dataset.path));
+        row.querySelector('.up-current').textContent = (meta.size / 1024).toFixed(0) + ' KB';
+        row.querySelector('.up-updated').textContent = meta.updated ? new Date(meta.updated).toLocaleString('en-GB') : '—';
+      } catch (err) {
+        row.querySelector('.up-current').textContent = 'Not yet uploaded';
+        row.querySelector('.up-updated').textContent = '—';
+      }
+    }
+
+    // Turn a getAllUnits response (or a plain array of its rows) into the
+    // inventory file for one property. Floor = middle part of the unit code
+    // (IFZA-02-201 → "02"); codes without one get no floor.
+    function buildInventory(json, prop) {
+      var rows = Array.isArray(json) ? json : (json && Array.isArray(json.result) ? json.result : null);
+      if (!rows) throw new Error('This is not a getAllUnits response (expected a "result" list).');
+      var want = String(prop.sourceName || prop.name).trim().toLowerCase();
+      var mine = rows.filter(function(r) { return String(r['Property Name'] || '').trim().toLowerCase() === want; });
+      if (!mine.length) {
+        var names = Array.from(new Set(rows.map(function(r) { return r['Property Name']; }))).slice(0, 8).join(', ');
+        throw new Error('No units for "' + (prop.sourceName || prop.name) + '" in this file. Property names found: ' + names);
+      }
+      function num(v) { if (v === '' || v == null) return null; var n = Number(String(v).replace(/,/g, '')); return isNaN(n) ? null : n; }
+      var rentKeys = ['Rent(1 Inst.)', 'Rent(2 Inst.)', 'Rent(3 Inst.)', 'Rent(4 Inst.)', 'Rent(6 Inst.)', 'Rent(12 Inst.)'];
+      var units = mine.map(function(r) {
+        var code = String(r['Unit Number'] || '').trim();
+        var parts = code.split('-');
+        var rents = {};
+        rentKeys.forEach(function(k) { var v = num(r[k]); if (v != null) rents[k.replace('Rent(', '').replace(' Inst.)', ' cheque' + (k === 'Rent(1 Inst.)' ? '' : 's'))] = v; });
+        return {
+          unit: code,
+          floor: parts.length >= 3 ? parts[1] : '',
+          type: r['Unit Type'] || '',
+          layout: r['Number Of Beds'] || '',
+          status: r['Status'] || '',
+          area: num(r['Built-up Area']),
+          plotArea: num(r['Plot Area']),
+          rate: num(r['Approved Rate']),
+          rents: Object.keys(rents).length ? rents : null
+        };
+      });
+      var location = prop.location || (mine[0] && mine[0]['Location']) || '';
+      var out = {
+        property: { id: prop.id, name: prop.name, location: location },
+        source: 'EQARCOM getAllUnits',
+        generatedAt: new Date().toISOString(),
+        units: units
+      };
+      return { blob: new Blob([JSON.stringify(out)], { type: 'application/json' }), count: units.length };
+    }
+
+    function bindPropRow(row, p) {
+      var btn = row.querySelector('.inv-btn');
+      var input = row.querySelector('.inv-input');
+      btn.addEventListener('click', function() { input.click(); });
+      input.addEventListener('change', async function() {
+        var file = input.files[0];
+        input.value = '';
+        if (!file) return;
+        var label = btn.textContent;
+        btn.disabled = true; btn.textContent = 'Reading…';
+        try {
+          if (file.size > 50 * 1024 * 1024) throw new Error('File exceeds 50 MB limit.');
+          var json = JSON.parse(await file.text());
+          var result = buildInventory(json, p);
+          btn.textContent = 'Uploading ' + result.count + ' units…';
+          await uploadBytes(storageRef(storage, invDataPath(p.id)), result.blob, {
+            contentType: 'application/json', cacheControl: 'no-store'
+          });
+          showMsg('prop-msg', 'success', p.name + ': ' + result.count + ' units published.');
+          await refreshInvMetadata(row);
+        } catch (err) {
+          console.error('Inventory upload failed:', err);
+          showMsg('prop-msg', 'error', 'Upload failed: ' + (err.message || err.code || 'unknown error'));
+        } finally {
+          btn.disabled = false; btn.textContent = label;
+        }
+      });
+
+      row.querySelector('.prop-delete-btn').addEventListener('click', async function() {
+        if (!confirm('Remove "' + p.name + '" from Unit Inventory?\n\nIt will be unassigned from all users. The uploaded units file stays in storage.')) return;
+        try {
+          await deleteDoc(doc(db, INV_PROPS_COLLECTION, p.id));
+          var snapshot = await getDocs(collection(db, 'users'));
+          var jobs = [];
+          snapshot.forEach(function(s) {
+            var d = s.data();
+            if (Array.isArray(d.inventoryProperties) && d.inventoryProperties.includes(p.id)) {
+              jobs.push(updateDoc(doc(db, 'users', s.id), {
+                inventoryProperties: d.inventoryProperties.filter(function(x) { return x !== p.id; })
+              }));
+            }
+          });
+          await Promise.all(jobs);
+          await loadInventoryProps();
+          loadUsers();
+          showMsg('prop-msg', 'success', '"' + p.name + '" removed.');
+        } catch (err) {
+          showMsg('prop-msg', 'error', 'Delete failed: ' + err.message);
+        }
+      });
+    }
+
+    document.getElementById('add-prop-form').addEventListener('submit', async function(e) {
+      e.preventDefault();
+      var name = document.getElementById('new-prop-name').value.trim();
+      var location = document.getElementById('new-prop-location').value.trim();
+      var apiOrg = slugify(document.getElementById('new-prop-org').value.trim() || 'eqarat');
+      var btn = document.getElementById('add-prop-btn');
+      var id = slugify(name);
+      if (!id) { showMsg('prop-msg', 'error', 'Please use a name containing at least one letter or number.'); return; }
+      if (INV_PROPS.some(function(p) { return p.id === id; })) { showMsg('prop-msg', 'error', 'A property with the ID "' + id + '" already exists.'); return; }
+      btn.disabled = true; btn.textContent = 'Adding…';
+      try {
+        await setDoc(doc(db, INV_PROPS_COLLECTION, id), {
+          id: id, name: name, sourceName: name, location: location, apiOrg: apiOrg, createdAt: new Date().toISOString()
+        });
+        document.getElementById('new-prop-name').value = '';
+        document.getElementById('new-prop-location').value = '';
+        document.getElementById('new-prop-org').value = '';
+        await loadInventoryProps();
+        showMsg('prop-msg', 'success', '"' + name + '" added (ID: ' + id + ', live API org: ' + apiOrg + '). Optionally upload a backup getAllUnits file, then assign it to users.');
+      } catch (err) {
+        showMsg('prop-msg', 'error', 'Failed to add property: ' + err.message);
+      } finally {
+        btn.disabled = false; btn.textContent = 'Add Property';
+      }
+    });
+
     // Resolve which overview orgs a user currently has. Legacy users with no
     // managementOrgs field are treated as having the original single org.
     function userManagementOrgs(data) {
@@ -770,6 +1007,14 @@
       if (data.payments !== false) pills.push('<span class="pill pill-dash">Payments</span>');
       if (data.serviceBookings !== false) pills.push('<span class="pill pill-dash">Service Bookings</span>');
       if (data.managementDashboard) pills.push('<span class="pill pill-dash">Management Overview</span>');
+      if (data.unitInventory === true) {
+        var invNames = (Array.isArray(data.inventoryProperties) ? data.inventoryProperties : []).map(function(id) {
+          var p = INV_PROPS.find(function(x) { return x.id === id; });
+          return p ? p.name : id + ' (removed)';
+        });
+        pills.push('<span class="pill pill-dash" title="' + escapeHtml(invNames.join(', ') || 'No properties assigned') + '">Inventory: ' +
+          escapeHtml(invNames.length ? (invNames.length === 1 ? invNames[0] : invNames.length + ' properties') : 'none assigned') + '</span>');
+      }
       return pills.length ? '<div class="pill-row">' + pills.join('') + '</div>' : '<span class="pill pill-none">None</span>';
     }
 
@@ -824,6 +1069,7 @@
         if (d.key === 'payments') checked = data.payments !== false ? ' checked' : '';
         else if (d.key === 'serviceBookings') checked = data.serviceBookings !== false ? ' checked' : '';
         else if (d.key === 'managementDashboard') checked = data.managementDashboard ? ' checked' : '';
+        else if (d.key === 'unitInventory') checked = data.unitInventory === true ? ' checked' : '';
         dashHtml += '<label class="perm-check"><input type="checkbox" data-dash="' + d.key + '"' + checked + '>' + d.label + '</label>';
         dashHtml += '<div class="perm-check-desc">' + d.desc + '</div>';
       });
@@ -851,6 +1097,20 @@
         mgmtHtml += '<div class="perm-check-desc" style="margin-left:0;margin-top:8px;">Only applies when Management Overview is enabled above.</div>';
       }
       document.getElementById('modal-mgmt-orgs').innerHTML = mgmtHtml;
+
+      // Unit Inventory properties
+      var currentInv = Array.isArray(data.inventoryProperties) ? data.inventoryProperties : [];
+      var invHtml = '';
+      if (!INV_PROPS.length) {
+        invHtml = '<div class="perm-check-desc" style="margin-left:0;">No properties defined yet. Add one in the “Unit Inventory — Properties” section.</div>';
+      } else {
+        INV_PROPS.forEach(function(p) {
+          var checked = currentInv.includes(p.id) ? ' checked' : '';
+          invHtml += '<label class="perm-check"><input type="checkbox" data-inv-prop="' + escapeHtml(p.id) + '"' + checked + '>' + escapeHtml(p.name) + '</label>';
+        });
+        invHtml += '<div class="perm-check-desc" style="margin-left:0;margin-top:8px;">Only applies when Unit Inventory is enabled above.</div>';
+      }
+      document.getElementById('modal-inv-props').innerHTML = invHtml;
 
       document.getElementById('modal-overlay').classList.add('active');
     }
@@ -891,13 +1151,21 @@
         if (cb.checked) selectedMgmtOrgs.push(cb.getAttribute('data-mgmt-org'));
       });
 
+      // Gather Unit Inventory property selections
+      var selectedInvProps = [];
+      document.querySelectorAll('#modal-inv-props input[data-inv-prop]').forEach(function(cb) {
+        if (cb.checked) selectedInvProps.push(cb.getAttribute('data-inv-prop'));
+      });
+
       try {
         await updateDoc(doc(db, 'users', modalEmail), {
           payments: dashData.payments || false,
           serviceBookings: dashData.serviceBookings || false,
           managementDashboard: dashData.managementDashboard || false,
+          unitInventory: dashData.unitInventory || false,
           allowedOrgs: selectedOrgs,
-          managementOrgs: selectedMgmtOrgs
+          managementOrgs: selectedMgmtOrgs,
+          inventoryProperties: selectedInvProps
         });
         status.className = 'modal-status saved';
         status.textContent = 'Permissions saved successfully.';
@@ -959,7 +1227,9 @@
           var tr = document.createElement('tr');
           var roleBadge = data.isAdmin
             ? '<span class="badge badge-admin">Admin</span>'
-            : '<span class="badge badge-no">User</span>';
+            : data.external === true
+              ? '<span class="badge badge-no" title="External owner: Unit Inventory only, email verification required, no access to internal dashboards">External</span>'
+              : '<span class="badge badge-no">User</span>';
           var regBadge = data.registered
             ? '<span class="badge badge-yes">Yes</span>'
             : '<span class="badge badge-no">No</span>';
@@ -1045,7 +1315,24 @@
           return;
         }
 
-        await setDoc(doc(db, 'users', email), {
+        // External owners start with every internal dashboard switched off
+        // explicitly: payments/serviceBookings default to ON when missing.
+        var external = document.getElementById('new-external').checked;
+        await setDoc(doc(db, 'users', email), external ? {
+          name: name,
+          email: email,
+          enabled: true,
+          isAdmin: false,
+          external: true,
+          registered: false,
+          payments: false,
+          serviceBookings: false,
+          managementDashboard: false,
+          unitInventory: true,
+          allowedOrgs: [],
+          managementOrgs: [],
+          inventoryProperties: []
+        } : {
           name: name,
           email: email,
           enabled: true,
@@ -1054,14 +1341,19 @@
           payments: true,
           serviceBookings: true,
           managementDashboard: false,
+          unitInventory: false,
           allowedOrgs: ALL_ORGS.slice(),
-          managementOrgs: []
+          managementOrgs: [],
+          inventoryProperties: []
         });
 
         nameEl.value = '';
         emailEl.value = '';
+        document.getElementById('new-external').checked = false;
         formMsg.className = 'form-msg success';
-        formMsg.textContent = 'User "' + name + '" added with Payments & Service Bookings access. Click Edit to customise permissions.';
+        formMsg.textContent = external
+          ? 'External owner "' + name + '" added with Unit Inventory only. Click Edit to assign their property, then send them eqdashboards.com/inventory to set up their password (they must verify their email before they see anything).'
+          : 'User "' + name + '" added with Payments & Service Bookings access. Click Edit to customise permissions.';
         formMsg.style.display = 'block';
         addBtn.disabled = false;
         addBtn.textContent = 'Add User';

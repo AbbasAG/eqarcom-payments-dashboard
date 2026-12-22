@@ -1,6 +1,6 @@
 // Firebase SDK imports (ES modules from CDN)
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.14.0/firebase-app.js';
-import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut }
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, sendPasswordResetEmail, sendEmailVerification }
   from 'https://www.gstatic.com/firebasejs/10.14.0/firebase-auth.js';
 import { getFirestore, doc, getDoc, setDoc, getDocs, collection, updateDoc, deleteDoc }
   from 'https://www.gstatic.com/firebasejs/10.14.0/firebase-firestore.js';
@@ -71,7 +71,7 @@ async function fetchPrivateJson(path) {
 
 export {
   auth, db, storage, ADMIN_EMAIL,
-  onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
+  onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, sendPasswordResetEmail, sendEmailVerification,
   doc, getDoc, setDoc, getDocs, collection, updateDoc, deleteDoc,
   storageRef, getBlob, uploadBytes, getMetadata,
   fetchPrivateText, fetchPrivateJson
