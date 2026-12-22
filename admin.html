@@ -234,14 +234,19 @@
       </div>
       <div class="modal-body">
         <div class="modal-section">
+          <div class="modal-section-title">User Type</div>
+          <label class="perm-check"><input type="checkbox" id="modal-external">External owner (Unit Inventory only)</label>
+          <div class="perm-check-desc">For customers. Blocks Payments, Service Bookings and Management Overview on the server, and requires a verified email.</div>
+        </div>
+        <div class="modal-section">
           <div class="modal-section-title">Dashboard Access</div>
           <div id="modal-dashboards"></div>
         </div>
-        <div class="modal-section">
+        <div class="modal-section" data-internal-only>
           <div class="modal-section-title">Organization Access — Payments &amp; Service Bookings</div>
           <div id="modal-orgs"></div>
         </div>
-        <div class="modal-section">
+        <div class="modal-section" data-internal-only>
           <div class="modal-section-title">Organization Access — Management Overview</div>
           <div id="modal-mgmt-orgs"></div>
         </div>
@@ -1113,8 +1118,38 @@
       }
       document.getElementById('modal-inv-props').innerHTML = invHtml;
 
+      var ext = document.getElementById('modal-external');
+      ext.checked = data.external === true;
+      dashBeforeExternal = null;
+      applyExternal(ext.checked);
+
       document.getElementById('modal-overlay').classList.add('active');
     }
+
+    // External owners get Unit Inventory only: switch the internal dashboards
+    // off and lock them. Unticking before saving puts the switches back.
+    let dashBeforeExternal = null;
+    function applyExternal(on) {
+      var boxes = Array.from(document.querySelectorAll('#modal-dashboards input[data-dash]'));
+      boxes.forEach(function(cb) {
+        var internal = cb.getAttribute('data-dash') !== 'unitInventory';
+        cb.disabled = on && internal;
+        if (on && internal) cb.checked = false;
+      });
+      document.querySelectorAll('#modal-overlay [data-internal-only]').forEach(function(s) { s.hidden = on; });
+    }
+    document.getElementById('modal-external').addEventListener('change', function() {
+      var boxes = Array.from(document.querySelectorAll('#modal-dashboards input[data-dash]'));
+      if (this.checked) {
+        dashBeforeExternal = boxes.map(function(cb) { return cb.checked; });
+        applyExternal(true);
+        boxes.forEach(function(cb) { if (cb.getAttribute('data-dash') === 'unitInventory') cb.checked = true; });
+      } else {
+        applyExternal(false);
+        if (dashBeforeExternal) boxes.forEach(function(cb, i) { cb.checked = dashBeforeExternal[i]; });
+        dashBeforeExternal = null;
+      }
+    });
 
     function closeModal() {
       document.getElementById('modal-overlay').classList.remove('active');
@@ -1158,14 +1193,17 @@
         if (cb.checked) selectedInvProps.push(cb.getAttribute('data-inv-prop'));
       });
 
+      var external = document.getElementById('modal-external').checked;
+
       try {
         await updateDoc(doc(db, 'users', modalEmail), {
-          payments: dashData.payments || false,
-          serviceBookings: dashData.serviceBookings || false,
-          managementDashboard: dashData.managementDashboard || false,
+          external: external,
+          payments: !external && (dashData.payments || false),
+          serviceBookings: !external && (dashData.serviceBookings || false),
+          managementDashboard: !external && (dashData.managementDashboard || false),
           unitInventory: dashData.unitInventory || false,
-          allowedOrgs: selectedOrgs,
-          managementOrgs: selectedMgmtOrgs,
+          allowedOrgs: external ? [] : selectedOrgs,
+          managementOrgs: external ? [] : selectedMgmtOrgs,
           inventoryProperties: selectedInvProps
         });
         status.className = 'modal-status saved';
