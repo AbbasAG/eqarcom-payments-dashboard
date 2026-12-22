@@ -358,8 +358,9 @@
         Owner-facing inventory at <a href="inventory/" style="color:#6FB1C9;">eqdashboards.com/inventory</a>.
         Units load <strong>live</strong> from EQARCOM <strong>getAllUnits</strong> (server-side, filtered to the property
         by <em>Property Name</em>), using the access id stored for the property's org key in the
-        <code>EQARCOM_ACCESS_IDS</code> secret. The upload below is the <strong>backup</strong>, shown only when the live
-        call fails: upload a getAllUnits response (.json) and only that property's rows are kept.
+        <code>EQARCOM_ACCESS_IDS</code> secret. A <strong>backup</strong> copy is saved automatically on live loads and
+        every day at 05:00, and is shown only when the live call fails. You can also replace it by uploading a
+        getAllUnits response (.json) below; only that property's rows are kept.
         Users see only the properties assigned to them.
       </p>
 

@@ -8,6 +8,7 @@
 
 const BASE = 'https://integration.eqarcom.ae/api/v1/open-apis';
 const CACHE_MS = 5 * 60 * 1000;
+const SAVE_WAIT_MS = 5000;
 const cache = new Map(); // org -> { at, rows }
 
 class HttpError extends Error {
@@ -83,9 +84,21 @@ function buildInventory(rows, prop, fetchedAt) {
   };
 }
 
+// Live units for one property (no access check: callers do that first).
+async function loadInventory(prop, deps) {
+  const org = prop.apiOrg || 'eqarat';
+  const accessId = (deps.accessIds() || {})[org];
+  if (!accessId) throw new HttpError(500, 'Live data is not configured for this property');
+  const { at, rows } = await fetchAllUnits(org, accessId, deps.fetchImpl);
+  const out = buildInventory(rows, prop, at);
+  if (!out.units.length) throw new HttpError(404, 'No units found for this property in EQARCOM');
+  return out;
+}
+
 /**
  * deps: { verifyToken(token) → {email}, getUser(email) → doc|null,
- *         getProperty(id) → doc|null, accessIds() → {org: accessId}, fetchImpl }
+ *         getProperty(id) → doc|null, accessIds() → {org: accessId}, fetchImpl,
+ *         saveSnapshot(prop, inventory) (optional) }
  */
 async function handle(authHeader, propId, deps) {
   const m = /^Bearer (.+)$/.exec(authHeader || '');
@@ -104,14 +117,17 @@ async function handle(authHeader, propId, deps) {
   if (!canSee(user, propId, decoded.email_verified === true)) throw new HttpError(403, 'No access to this property');
   if (!prop) throw new HttpError(404, 'Unknown property');
 
-  const org = prop.apiOrg || 'eqarat';
-  const accessId = (deps.accessIds() || {})[org];
-  if (!accessId) throw new HttpError(500, 'Live data is not configured for this property');
-
-  const { at, rows } = await fetchAllUnits(org, accessId, deps.fetchImpl);
-  const out = buildInventory(rows, { ...prop, id: propId }, at);
-  if (!out.units.length) throw new HttpError(404, 'No units found for this property in EQARCOM');
+  const live = { ...prop, id: propId };
+  const out = await loadInventory(live, deps);
+  if (deps.saveSnapshot) {
+    // A failed or slow save must never cost the user their live data.
+    let timer;
+    const limit = new Promise((_, no) => { timer = setTimeout(() => no(new Error('timed out')), SAVE_WAIT_MS); });
+    try { await Promise.race([deps.saveSnapshot(live, out), limit]); }
+    catch (err) { console.error('snapshot not saved for ' + propId + ':', err.message); }
+    finally { clearTimeout(timer); }
+  }
   return out;
 }
 
-module.exports = { handle, buildInventory, canSee, HttpError, _cache: cache };
+module.exports = { handle, loadInventory, buildInventory, canSee, HttpError, _cache: cache };

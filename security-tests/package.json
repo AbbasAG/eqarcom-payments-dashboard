@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Firestore + Storage rules tests (local emulator only, demo project, no real data)",
   "scripts": {
-    "test": "firebase emulators:exec --only firestore,storage --project demo-eqdashboards --config ../firebase.json \"node rules.test.mjs\""
+    "test": "firebase emulators:exec --only firestore,storage --project demo-eqdashboards --config ../firebase.json \"node rules.test.mjs && node snapshot.test.mjs\""
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^4.0.0",

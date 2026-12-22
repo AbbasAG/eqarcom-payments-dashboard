@@ -151,7 +151,7 @@ owners. Same Firebase accounts as the internal dashboards.
 | Live data | Cloud Function `inventoryUnits` (`functions/`), calls EQARCOM `getAllUnits` server-side and returns only the requested property's units |
 | EQARCOM access ids | Secret `EQARCOM_ACCESS_IDS` (JSON, e.g. `{"eqarat":"…"}`), keyed by the property's `apiOrg`. Never in the browser or the repo |
 | Property registry | Firestore `inventory_properties/{id}` (`name`, `sourceName`, `location`, `apiOrg`) |
-| Backup snapshot (optional) | Storage `private/inventory/{id}/units.json`, uploaded from User Management; shown only when the live call fails |
+| Saved copy (fallback) | Storage `private/inventory/{id}/units.json`, one file per property, shown only when the live call fails. Written by `inventoryUnits` after each fresh EQARCOM load and by `inventorySnapshots` daily at 05:00 Dubai (`functions/snapshot.js`). Failed or empty responses, and a drop to under half the saved units, never replace it (logged as `snapshot kept`); if such a drop is genuine, upload a new file from User Management |
 | Access | `users/{email}.unitInventory == true` **and** the property id in `inventoryProperties` (admins see all). Off unless set — no legacy default-on |
 
 External owners: add them with **External owner — Unit Inventory only** ticked
@@ -182,7 +182,7 @@ that login becomes verified. Keep the window short (invite and tell the owner
 the same day), and check **Registered** in User Management matches when the
 owner says they set up.
 
-Rules tests (local emulator, demo project, no real data):
+Rules and saved-copy tests (local emulator, demo project, no real data):
 
 ```bash
 cd security-tests && npm install && npm test
