@@ -563,10 +563,10 @@
       <section data-view="verify" hidden>
         <div class="noaccess-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg></div>
         <h2>Verify your email</h2>
-        <p class="lede">We sent a link to <strong id="verify-email"></strong>. Open it to confirm this address is yours, then come back here and continue.</p>
+        <p class="lede">To protect your property's data, please confirm that <strong id="verify-email"></strong> is yours. Open the link we email you, then come back here and continue.</p>
         <div class="alert" data-msg hidden></div>
         <button type="button" class="btn btn-primary btn-block" id="verify-continue">I've verified — continue</button>
-        <button type="button" class="btn btn-block" id="verify-resend">Resend the link</button>
+        <button type="button" class="btn btn-block" id="verify-resend">Send a new link</button>
         <p class="auth-alt">Wrong account? <button type="button" class="link" id="verify-signout">Sign out</button></p>
       </section>
 
@@ -888,10 +888,9 @@ $('#setup2-form').addEventListener('submit', async (e) => {
       showAuth('setup', "We couldn't find an invitation for this email. Please contact your account manager at Eqarat.");
       return;
     }
-    await sendVerification(cred.user).catch(() => {});
     suppressAuthRouting = false;
     busy($('#su2-btn'), false);
-    showVerify(cred.user, 'Account created. Check your inbox for the verification link.');
+    await showVerify(cred.user);
   } catch (err) {
     suppressAuthRouting = false;
     busy($('#su2-btn'), false);
@@ -906,10 +905,43 @@ $('#setup2-form').addEventListener('submit', async (e) => {
   }
 });
 
-// Verify screen
-function showVerify(user, msg, kind = 'ok') {
+// Verify screen. Existing dashboard users land here on sign-in without ever
+// having been sent a link, so the screen sends one itself. The time of the
+// last successful send is remembered so a page reload doesn't send another.
+const AUTO_SEND_GAP = 10 * 60000, RESEND_GAP = 60000;
+const sentKey = (user) => 'inventory-verify-sent:' + user.uid;
+const sentAt = {};
+function lastSent(user) {
+  let stored = 0;
+  try { stored = Number(localStorage.getItem(sentKey(user))) || 0; } catch (e) { /* storage blocked */ }
+  return Math.max(stored, sentAt[user.uid] || 0);
+}
+async function sendLink(user) {
+  const m = $('#auth [data-view="verify"] [data-msg]');
+  const say = (msg, kind) => { if (auth.currentUser && auth.currentUser.uid === user.uid) setMsg(m, msg, kind); };
+  const btn = $('#verify-resend');
+  busy(btn, true, 'Sending…');
+  try {
+    await sendVerification(user);
+    sentAt[user.uid] = Date.now();
+    try { localStorage.setItem(sentKey(user), String(sentAt[user.uid])); } catch (e) { /* storage blocked */ }
+    say('We sent a link to ' + user.email + '. It can take a few minutes. Check your spam or junk folder too.', 'ok');
+  } catch (err) {
+    console.error(err);
+    say(err && err.code === 'auth/too-many-requests'
+      ? 'Too many requests. Please wait a few minutes, then choose "Send a new link".'
+      : 'We could not send the link. Please choose "Send a new link" to try again.');
+  } finally { busy(btn, false); }
+}
+async function showVerify(user) {
   $('#verify-email').textContent = user.email;
-  showAuth('verify', msg, kind);
+  showAuth('verify', '');
+  if (Date.now() - lastSent(user) < AUTO_SEND_GAP) {
+    setMsg($('#auth [data-view="verify"] [data-msg]'),
+      'We sent a link to ' + user.email + ' a few minutes ago. Check your spam or junk folder too.', 'info');
+    return;
+  }
+  await sendLink(user);
 }
 $('#verify-continue').addEventListener('click', async () => {
   const user = auth.currentUser;
@@ -931,14 +963,14 @@ $('#verify-continue').addEventListener('click', async () => {
     setMsg(m, 'Something went wrong. Please try again.');
   }
 });
-let lastResend = 0;
 $('#verify-resend').addEventListener('click', async () => {
-  const m = $('#auth [data-view="verify"] [data-msg]');
-  if (!auth.currentUser) { showAuth('signin'); return; }
-  if (Date.now() - lastResend < 60000) { setMsg(m, 'A link was just sent. Please wait a minute before asking again.', 'info'); return; }
-  lastResend = Date.now();
-  try { await sendVerification(auth.currentUser); setMsg(m, 'A new link is on its way to ' + auth.currentUser.email + '.', 'ok'); }
-  catch (err) { setMsg(m, err && err.code === 'auth/too-many-requests' ? 'Too many requests. Please wait a few minutes.' : 'Could not send the link. Please try again.'); }
+  const user = auth.currentUser;
+  if (!user) { showAuth('signin'); return; }
+  if (Date.now() - lastSent(user) < RESEND_GAP) {
+    setMsg($('#auth [data-view="verify"] [data-msg]'), 'A link was just sent. Please wait a minute before asking again.', 'info');
+    return;
+  }
+  await sendLink(user);
 });
 $('#verify-signout').addEventListener('click', () => signOut(auth));
 
@@ -969,7 +1001,7 @@ async function routeUser(user) {
     } catch (readErr) {
       // External owners can't read their own record until their email is
       // verified (firestore.rules).
-      if (readErr && readErr.code === 'permission-denied' && !user.emailVerified) { showVerify(user, ''); return; }
+      if (readErr && readErr.code === 'permission-denied' && !user.emailVerified) { await showVerify(user); return; }
       throw readErr;
     }
     if (!snap.exists() || !snap.data().enabled) {
@@ -980,7 +1012,7 @@ async function routeUser(user) {
     const u = snap.data();
     if (!(u.isAdmin || u.unitInventory === true)) { showAuth('noaccess'); return; }
     // The data endpoints require a verified email for everyone but admins.
-    if (!u.isAdmin && !user.emailVerified) { showVerify(user, ''); return; }
+    if (!u.isAdmin && !user.emailVerified) { await showVerify(user); return; }
 
     let props = [];
     if (u.isAdmin) {
