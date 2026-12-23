@@ -302,6 +302,27 @@ function sortBySlotDate(tickets) {
 }
 
 /**
+ * Which mode a run should actually use.
+ *
+ * An incremental run merges into whatever is already saved, which is only safe
+ * once this system has written that file at least once. Before then the saved
+ * copy is the last manual upload — historically Paid = Yes only — and merging
+ * a full trailing window into it leaves a hybrid: paid-only for the older
+ * months, complete for the recent ones. That reconciles nothing and quietly
+ * ruins any paid-against-total figure, so the first run always rebuilds.
+ *
+ * `last` is the stored status doc (or {} when there has never been a run).
+ */
+function resolveMode(requested, last) {
+  if (requested !== 'incremental') return { mode: requested, reason: null };
+  const rows = last && Number(last.rows);
+  if (!rows || rows <= 0) {
+    return { mode: 'full', reason: 'no snapshot has been written by this system yet' };
+  }
+  return { mode: 'incremental', reason: null };
+}
+
+/**
  * Build a snapshot payload.
  *
  * deps: { accessId, fetchImpl, log, today, existing (array|null), mode }
@@ -344,7 +365,7 @@ async function buildSnapshot(deps) {
 }
 
 module.exports = {
-  buildSnapshot, monthChunks, incrementalWindow, horizon, shiftDays,
+  buildSnapshot, resolveMode, monthChunks, incrementalWindow, horizon, shiftDays,
   fetchChunk, fetchRange, mergeTickets, trimTicket, sortBySlotDate,
   toDate, fmtDDMMYYYY, num, HttpError, BudgetError,
   TICKET_FIELDS, COVERAGE_START, INCREMENTAL_DAYS, LOOKAHEAD_DAYS

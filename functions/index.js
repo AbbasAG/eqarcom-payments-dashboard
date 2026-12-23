@@ -24,7 +24,7 @@ const { defineSecret } = require('firebase-functions/params');
 const admin = require('firebase-admin');
 const { handle, loadInventory } = require('./inventory');
 const { saveSnapshot, refreshAll, storageStore, jsonStore, tooFewToReplace } = require('./snapshot');
-const { buildSnapshot, BudgetError } = require('./tickets');
+const { buildSnapshot, resolveMode, BudgetError } = require('./tickets');
 
 // The secret is either JSON keyed by org ({"eqarat":"…","shamal":"…"}) or a
 // single bare access id, which is taken as the "eqarat" one.
@@ -116,13 +116,24 @@ const ticketsStore = () => jsonStore(
  * file, so a full rebuild never has to download and parse 30-odd MB of JSON
  * just to sanity-check its own size.
  */
-async function runTicketsSnapshot(mode, deadline = Infinity) {
+async function runTicketsSnapshot(requestedMode, deadline = Infinity) {
+  let mode = requestedMode;
   const statusRef = db.doc(TICKETS_STATUS);
   const log = (msg) => console.log(`tickets[${mode}]: ${msg}`);
   const accessId = (accessIds() || {})[TICKETS_ORG];
   if (!accessId) throw new Error(`No EQARCOM access id for "${TICKETS_ORG}" in the secret`);
 
   const before = (await statusRef.get()).data() || {};
+
+  // The very first run must rebuild, whatever the schedule says: until this
+  // system has written the file, the saved copy is the last manual upload and
+  // merging into it would leave a half paid-only, half complete hybrid.
+  const resolved = resolveMode(mode, before);
+  if (resolved.mode !== mode) {
+    log(`rebuilding instead of merging: ${resolved.reason}`);
+    mode = resolved.mode;
+  }
+
   await statusRef.set({
     status: 'running', mode,
     startedAt: new Date().toISOString(),
@@ -201,7 +212,10 @@ exports.ticketsSnapshot = onSchedule({
       // the day still refreshes, and let next Sunday reconcile. An admin can
       // force a rebuild any time from the page, which has a 30-minute budget.
       console.warn('tickets: full rebuild ran out of time; falling back to incremental');
-      out = await runTicketsSnapshot('incremental');
+      // The fallback gets a budget too. On a first run resolveMode will force
+      // this back to a rebuild — which would also be too slow — so it has to
+      // be able to give up rather than be killed mid-write at 540s.
+      out = await runTicketsSnapshot('incremental', Date.now() + 110 * 1000);
     }
   } else {
     out = await runTicketsSnapshot('incremental', deadline);

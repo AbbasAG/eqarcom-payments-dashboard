@@ -292,6 +292,19 @@ Neither is documented; both were found by calling it.
 - Data exists **before 1 Jan 2026** (Jan 2025 alone returns 3,642 tickets). The
   coverage start is a deliberate choice, not a limit of the API.
 
+### The first run always rebuilds
+
+An incremental run merges into whatever is saved, which is only safe once this
+system has written that file at least once. Before then the saved copy is the
+last **manual** upload — historically `Paid = Yes` only — and merging a full
+trailing window into it leaves a hybrid: paid-only for the older months,
+complete for the recent ones. It reconciles nothing and quietly ruins any
+paid-against-total figure.
+
+`resolveMode()` therefore upgrades any incremental run to a rebuild while
+`system/tickets_snapshot` records no successful run (`rows` unset or zero). It
+is self-healing: delete the status doc and the next run rebuilds from scratch.
+
 ### Guards
 
 - Nothing is written if the pull is empty, or if the new row count is below half

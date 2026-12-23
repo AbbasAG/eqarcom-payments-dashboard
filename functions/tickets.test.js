@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const {
   buildSnapshot, monthChunks, incrementalWindow, horizon, fetchChunk, fetchRange,
   mergeTickets, trimTicket, sortBySlotDate, TICKET_FIELDS, COVERAGE_START,
-  LOOKAHEAD_DAYS, BudgetError
+  LOOKAHEAD_DAYS, BudgetError, resolveMode
 } = require('./tickets');
 
 // ── helpers ───────────────────────────────────────────────────────
@@ -474,4 +474,26 @@ test('buildSnapshot surfaces a BudgetError so the caller can downgrade', async (
     }),
     (err) => err instanceof BudgetError
   );
+});
+
+// ── first run must rebuild ────────────────────────────────────────
+// Until this system has written the file, the saved copy is the last manual
+// upload (historically Paid = Yes only). Merging a full trailing window into
+// that leaves a hybrid: paid-only for older months, complete for recent ones.
+test('an incremental run becomes a rebuild when nothing has been written yet', () => {
+  assert.deepEqual(resolveMode('incremental', {}).mode, 'full');
+  assert.deepEqual(resolveMode('incremental', undefined).mode, 'full');
+  assert.deepEqual(resolveMode('incremental', { rows: 0 }).mode, 'full');
+  assert.match(resolveMode('incremental', {}).reason, /no snapshot/);
+});
+
+test('an incremental run stays incremental once a snapshot exists', () => {
+  const r = resolveMode('incremental', { rows: 37052, status: 'done' });
+  assert.equal(r.mode, 'incremental');
+  assert.equal(r.reason, null);
+});
+
+test('a requested rebuild is never downgraded', () => {
+  assert.equal(resolveMode('full', {}).mode, 'full');
+  assert.equal(resolveMode('full', { rows: 37052 }).mode, 'full');
 });
