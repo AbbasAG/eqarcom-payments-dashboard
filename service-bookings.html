@@ -190,6 +190,11 @@
       transition: background 0.15s;
     }
     .header-admin-btn:hover { background: rgba(255,255,255,0.18); }
+    /* The same chip as a <button>: buttons do not inherit the page font and
+       show an arrow cursor, unlike the <a> this class was written for. */
+    button.header-admin-btn { cursor: pointer; font-family: inherit; white-space: nowrap; }
+    button.header-admin-btn:disabled { cursor: default; }
+    #refresh-note { opacity: 0.85; font-style: italic; max-width: 260px; }
     .header-logout-btn {
       padding: 7px 14px; background: rgba(127,29,29,0.25);
       border: 1px solid rgba(185,28,28,0.35); border-radius: 8px;
@@ -390,6 +395,11 @@
     </div>
     <div class="header-actions">
       <span class="header-right" id="data-timestamp"></span>
+      <span class="header-right" id="refresh-note" style="display:none;"></span>
+      <button type="button" id="refresh-tickets" class="header-admin-btn" style="display:none;" title="Pull the latest tickets from EQARCOM">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        <span id="refresh-tickets-label">Refresh tickets</span>
+      </button>
       <a href="admin.html" id="admin-link" class="header-admin-btn" style="display:none;">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         Users
@@ -516,7 +526,8 @@
   <script>
     // ── State ────────────────────────────────────────────────────
     let allData = [];
-    let ticketsData = [];
+    let ticketsData = [];   // Paid = Yes only — what the tables and KPIs below mean by a booking
+    let ticketsAll  = [];   // every ticket in the snapshot — SR Lookup and paid-vs-total reporting
     let userAllowedOrgs = null;
 
     // ── Brand colours ────────────────────────────────────────────
@@ -690,7 +701,11 @@
       })
       .then(function(results) {
         // Only use tickets where Paid = 'Yes' — enforce in code, not just in the JSON file
-        ticketsData = (results[1] || []).filter(function(t) {
+        // The snapshot holds every ticket. Paid = Yes stays enforced here, in
+        // code, for everything that counts a paid booking — but SR Lookup and
+        // any paid-against-total figure need the unfiltered set too.
+        ticketsAll  = results[1] || [];
+        ticketsData = ticketsAll.filter(function(t) {
           return String(t['Paid'] || '').trim().toLowerCase() === 'yes';
         });
         loadData(results[0], 'data.json');
@@ -1462,8 +1477,9 @@
         // Normalise: treat SR-XXXXXX-XXXXXX and XXXXXX-XXXXXX as the same
         var norm = query.toUpperCase();
 
-        // Search tickets by Ticket No
-        var ticket = ticketsData.find(function(t) {
+        // Search every ticket, paid or not: an unpaid SR is exactly the kind
+        // someone looks up, and it used to come back as "not found".
+        var ticket = ticketsAll.find(function(t) {
           return (t['Ticket No'] || '').trim().toUpperCase() === norm;
         });
 
@@ -1607,6 +1623,7 @@
         }
         if (userData.isAdmin) {
           document.getElementById('admin-link').style.display = 'inline-flex';
+          document.getElementById('refresh-tickets').style.display = 'inline-flex';
           window.userAllowedOrgs = null;
         } else {
           window.userAllowedOrgs = Array.isArray(userData.allowedOrgs) ? userData.allowedOrgs : null;
@@ -1614,6 +1631,7 @@
         document.body.classList.add('authenticated');
         // Fetch data only after auth + permissions confirmed
         window.fetchBookingsData();
+        if (userData.isAdmin) wireTicketsRefresh();
         updateDoc(doc(db, 'users', email), { lastVisited: new Date().toISOString() }).catch(function(){});
       } catch (e) {
         console.error('Auth check failed:', e);
@@ -1621,6 +1639,105 @@
         window.location.href = 'index.html';
       }
     });
+
+    // ── Admin: pull a fresh ticket snapshot ──────────────────────
+    // A rebuild is a dozen EQARCOM calls and takes minutes, so the button does
+    // not wait for it. It starts the request, leaves it open (the function only
+    // answers once the run is done), and watches system/tickets_snapshot so the
+    // page can say what is happening and reload when the new file lands.
+    const REFRESH_URL = 'https://europe-west1-eqarcom-dashboard.cloudfunctions.net/ticketsRefresh';
+    const STATUS_DOC = ['system', 'tickets_snapshot'];
+    const POLL_MS = 10000;
+
+    function wireTicketsRefresh() {
+      const btn = document.getElementById('refresh-tickets');
+      const label = document.getElementById('refresh-tickets-label');
+      const noteEl = document.getElementById('refresh-note');
+      const note = {
+        set textContent(text) {
+          noteEl.textContent = text;
+          noteEl.style.display = text ? 'inline' : 'none';
+        }
+      };
+      let polling = null;
+
+      const say = (text) => { label.textContent = text; };
+      const busy = (on) => { btn.disabled = on; btn.style.opacity = on ? '0.6' : ''; };
+
+      function stopPolling() { if (polling) { clearInterval(polling); polling = null; } }
+
+      function finish(message, reload) {
+        stopPolling();
+        busy(false);
+        say('Refresh tickets');
+        note.textContent = message;
+        // Reload rather than patch state in place: the page builds its filters,
+        // KPIs and dropdowns from the data at load, so a fresh load is the only
+        // way to be sure every one of them reflects the new snapshot.
+        if (reload) setTimeout(() => window.location.reload(), 1200);
+      }
+
+      async function poll() {
+        try {
+          const snap = await getDoc(doc(db, ...STATUS_DOC));
+          if (!snap.exists()) return;
+          const st = snap.data() || {};
+          if (st.status === 'done') {
+            finish('Snapshot updated — ' + Number(st.rows || 0).toLocaleString() + ' tickets. Reloading…', true);
+          } else if (st.status === 'failed') {
+            finish('Refresh failed: ' + (st.error || 'unknown error') + '. The saved snapshot is unchanged.', false);
+          }
+        } catch (err) {
+          // A read failure here is not worth stopping over; the open request
+          // will still report the outcome when it returns.
+          console.warn('Snapshot status read failed:', err);
+        }
+      }
+
+      btn.addEventListener('click', async () => {
+        busy(true);
+        say('Starting…');
+        let token;
+        try {
+          token = await auth.currentUser.getIdToken();
+        } catch (err) {
+          finish('Could not verify your session. Sign in again and retry.', false);
+          return;
+        }
+
+        // Intentionally not awaited: this request stays open for the whole
+        // rebuild. The handler below reports whatever it eventually says.
+        fetch(REFRESH_URL, { method: 'POST', headers: { Authorization: 'Bearer ' + token } })
+          .then(async (resp) => {
+            if (resp.status === 401 || resp.status === 403) {
+              const body = await resp.json().catch(() => ({}));
+              finish(body.error || 'You are not allowed to refresh the snapshot.', false);
+              return;
+            }
+            const body = await resp.json().catch(() => ({}));
+            if (resp.status === 202 && body.started === false) {
+              say('Pulling…');
+              note.textContent = 'A refresh is already running — a few minutes.';
+              return; // polling will report the outcome
+            }
+            if (!resp.ok) {
+              finish('Refresh failed: ' + (body.error || 'HTTP ' + resp.status), false);
+              return;
+            }
+            finish('Snapshot updated — ' + Number(body.rows || 0).toLocaleString() + ' tickets. Reloading…', true);
+          })
+          .catch(() => {
+            // The connection dropped (tab backgrounded, network blip). The run
+            // may well still be going, so let the status doc have the last word.
+            note.textContent = 'Lost contact — still watching for the new snapshot.';
+          });
+
+        say('Pulling…');
+        note.textContent = 'Pulling a new snapshot in the background — a few minutes.';
+        stopPolling();
+        polling = setInterval(poll, POLL_MS);
+      });
+    }
   </script>
 </body>
 </html>

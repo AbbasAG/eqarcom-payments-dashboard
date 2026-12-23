@@ -9,7 +9,7 @@ import { ref, getBytes, getMetadata } from 'firebase/storage';
 
 const require = createRequire(new URL('../functions/index.js', import.meta.url));
 const { handle, loadInventory, _cache } = require('./inventory');
-const { saveSnapshot, refreshAll, storageStore, _saved } = require('./snapshot');
+const { saveSnapshot, refreshAll, storageStore, jsonStore, tooFewToReplace, _saved } = require('./snapshot');
 
 process.env.FIREBASE_STORAGE_EMULATOR_HOST = '127.0.0.1:9199';
 const admin = require('firebase-admin');
@@ -135,6 +135,71 @@ await t('real storage: missing or unreadable copy is replaced', async () => {
   await f.save('not json');
   assert.equal(await saveSnapshot(IFZA, inv(10), real), 'saved');
   assert.equal((await real.read('ifza-tower')).units.length, 10);
+});
+
+// ── Ticket snapshot store (gzipped JSON at a fixed path) ─────────
+const bucket = admin.storage().bucket(bucketName);
+const tickets = jsonStore(bucket, 'private/tickets.json', { gzip: true });
+const ticket = (no) => ({ 'Ticket No': no, 'Slot Date': '23-12-2026', 'Tenant Name': 'A Tenant' });
+
+await t('tickets: missing file reads as null, not an error', async () => {
+  await bucket.file('private/tickets.json').delete({ ignoreNotFound: true });
+  assert.equal(await tickets.read(), null);
+});
+
+await t('tickets: a gzipped write reads back as the same array', async () => {
+  const data = Array.from({ length: 500 }, (_, i) => ticket('SR-' + i));
+  const { bytes, raw } = await tickets.write(data);
+  assert.ok(bytes < raw, `gzip should shrink it (${bytes} vs ${raw})`);
+  const back = await tickets.read();
+  assert.equal(back.length, 500);
+  assert.deepEqual(back[0], data[0]);
+});
+
+await t('tickets: the stored object is marked gzip so browsers decode it', async () => {
+  await tickets.write([ticket('SR-1')]);
+  const [meta] = await bucket.file('private/tickets.json').getMetadata();
+  assert.equal(meta.contentEncoding, 'gzip');
+  assert.equal(meta.contentType, 'application/json');
+  assert.equal(meta.cacheControl, 'private, no-store');
+});
+
+await t('tickets: an uncompressed manual upload still reads', async () => {
+  // admin.html uploads plain JSON; the store must not assume gzip.
+  await bucket.file('private/tickets.json').save(JSON.stringify([ticket('SR-MANUAL')]), {
+    resumable: false, contentType: 'application/json'
+  });
+  const back = await tickets.read();
+  assert.equal(back[0]['Ticket No'], 'SR-MANUAL');
+});
+
+await t('tickets: an unreadable file reads as null rather than throwing', async () => {
+  await bucket.file('private/tickets.json').save('not json at all');
+  assert.equal(await tickets.read(), null);
+});
+
+await t('tickets: a tenant phone number never reaches storage', async () => {
+  await tickets.write([ticket('SR-1')]);
+  const text = JSON.stringify(await tickets.read());
+  assert.ok(!text.includes('Tenant Mobile'));
+});
+
+await t('the replace guard refuses an empty or shrunken pull', async () => {
+  assert.equal(tooFewToReplace(0, 1000), 'empty');
+  assert.equal(tooFewToReplace(100, 1000), 'too-few');   // below half
+  assert.equal(tooFewToReplace(600, 1000), null);        // a normal week
+  assert.equal(tooFewToReplace(5, 0), null);             // nothing saved yet
+});
+
+await t('tickets: the file is readable under the live rules by a bookings user', async () => {
+  await tickets.write([ticket('SR-1')]);
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'users', 'staff@eq.test'),
+      { email: 'staff@eq.test', enabled: true, isAdmin: false, serviceBookings: true });
+  });
+  const at = (st) => ref(st, 'private/tickets.json');
+  await assert.doesNotReject(getBytes(at(client('staff@eq.test', false))));
+  await assert.rejects(getBytes(at(client('owner@ifza.test', true))), /unauthorized/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

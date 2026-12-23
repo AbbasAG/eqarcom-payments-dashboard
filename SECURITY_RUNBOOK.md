@@ -201,3 +201,133 @@ firebase deploy --only functions,firestore:rules,storage
 The stricter `users` / `management_orgs` rules also change the internal
 `register.html` flow (no lookup before sign-in). Deploy the rules and the site
 together.
+
+---
+
+## Service Bookings ticket snapshot (`private/tickets.json`)
+
+The Service Bookings page used to be fed by hand: pull `getAllTickets`, build an
+xlsx, convert it in `admin.html`, upload. It is now refreshed on a schedule. The
+manual upload still works and is the fallback.
+
+### Why a snapshot and not a live call
+
+`getAllTickets` takes 48–71 seconds per month of data and fails with HTTP 400
+(`Cannot read properties of undefined (reading 'content-length')`) above roughly
+11k rows, so a year has to be pulled in monthly chunks over several minutes.
+That cannot happen on a page load — unlike Unit Inventory, which pulls live. The
+page therefore always reads the saved snapshot.
+
+### What the file holds
+
+A flat JSON array of **every** ticket (not just paid ones) from **1 Jan 2026** to
+**60 days ahead of today**, 35 columns per ticket, gzipped. One organisation
+only: Al Ghurair Properties, written from a single `accessid`.
+
+The look-ahead matters: the API filters on **Slot Date**, the scheduled
+appointment, so a job booked today for next week is dated in the future.
+Stopping at today would leave it out of the file entirely and SR Lookup would
+answer "not found" for a booking that is on the books.
+
+- **`Tenant Mobile` is deliberately excluded.** Nothing on the page reads it, so
+  the file holds no phone numbers at all. `Tenant Name` is kept because SR Lookup
+  displays it.
+- Also dropped: `Requested By`, `Recurrence`, `Review`, `Closing Comments`,
+  `Comments`, and the interim workflow stamps. They are unread and verbose.
+- The field list is duplicated in `functions/tickets.js` (`TICKET_FIELDS`) and
+  `convert.js` (`TICKET_FIELDS`) because one is CommonJS on the server and the
+  other browser ESM. `functions/tickets.test.js` fails if the two drift, which
+  matters: a manual upload and a scheduled run write the same file.
+
+### How it is refreshed
+
+| | |
+|---|---|
+| `ticketsSnapshot` | Scheduled, 05:30 `Asia/Dubai`, 540 s, 512 MiB. Mon–Sat pulls the last 45 days plus the 60-day look-ahead and merges it in; **Sunday rebuilds the whole span**. |
+| `ticketsRefresh` | `onRequest`, 1800 s, **admins only**. The same full rebuild, behind the page's Refresh button. |
+| `system/tickets_snapshot` | Run status: `status`, `mode`, `startedAt`, `finishedAt`, `rows`, `bytes`, `coverage`, `error`. Admin-read, nobody-write. |
+
+The Sunday rebuild is not optional. The API filters on **Slot Date**, so a ticket
+whose slot was in June but which was paid or closed in December never appears in
+a trailing window, and tickets that no longer exist are only dropped by a full
+rebuild. Incremental alone would drift.
+
+**Timing, and why there is a budget.** The endpoint's speed varies a lot: two
+full rebuilds of the same data, hours apart, took **93 s** and **333 s** (14
+monthly chunks at concurrency 3). A scheduled function is killed outright at
+540 s with no chance to tidy up, so the run stops pulling at **400 s** and
+raises a `BudgetError`. On a Sunday that means the rebuild is abandoned and a
+cheap incremental run happens instead, so the day still refreshes and the saved
+snapshot is never left half-written; the next Sunday tries again. An admin can
+force a rebuild at any time from the page, which has a 30-minute budget.
+
+If Sunday rebuilds start failing on budget week after week, that is the signal
+to move the rebuild to its own Cloud Scheduler job pointed at `ticketsRefresh`
+(an HTTPS function, so up to 3600 s) rather than raising the scheduled ceiling,
+which cannot go above 540 s.
+
+**The refresh request is held open on purpose.** Cloud Run only guarantees CPU
+while a request is being handled, so answering first and working afterwards can
+get a run throttled half-way. The page does not await the call — it polls the
+status doc instead.
+
+### `getAllTickets` quirks worth knowing
+
+Neither is documented; both were found by calling it.
+
+- **HTTP 400 means two different things**, told apart only by the message:
+  - `…(reading 'data')` — the window holds **no tickets at all**. Harmless and
+    routine here, because the 60-day look-ahead usually ends in months nothing
+    is booked in yet. `fetchChunk` returns an empty list for it. Verified
+    identical against Feb 2027, Mar 2027 and Jan 2030.
+  - `…(reading 'content-length')` — the window holds **more rows than the
+    endpoint can serialise** (roughly 11k). A real failure; the window must be
+    split. This is why the pull is chunked by month at all.
+
+  Treating every 400 as a failure is the obvious mistake, and it breaks the job
+  every single day once a look-ahead is in play.
+- **The date filter is on `Slot Date`**, the scheduled appointment — not
+  Requested Date. Proven empirically: on a 10,802-row pull, Slot Date was 100%
+  inside the window while every other date column had rows outside it.
+- Data exists **before 1 Jan 2026** (Jan 2025 alone returns 3,642 tickets). The
+  coverage start is a deliberate choice, not a limit of the API.
+
+### Guards
+
+- Nothing is written if the pull is empty, or if the new row count is below half
+  the saved count (`tooFewToReplace`, shared with the units snapshot). A bad API
+  day leaves the good copy in place and the run is recorded as failed.
+- A chunk that fails aborts the whole run; a partial year is never written.
+- Concurrency is 3. If the API returns 400/429 on a parallel wave the code
+  retries the whole range sequentially — slower, but it completes.
+- A run whose instance was killed leaves `status: running`; anything older than
+  the refresh timeout is treated as dead so it cannot block later refreshes.
+
+### Access
+
+Unchanged from the manual era: `storage.rules` gates `private/tickets.json` on
+`hasBookings()`, so internal users with Service Bookings (and admins) can read
+it, and external owners never can. The functions write through the admin SDK,
+which bypasses rules; no client may write the status doc.
+
+**The access id never enters the repo.** It lives in the `EQARCOM_ACCESS_IDS`
+secret as JSON keyed by organisation:
+
+```bash
+firebase functions:secrets:set EQARCOM_ACCESS_IDS
+# {"eqarat":"<existing id>","alghurair":"<AGP id>"}
+firebase deploy --only functions
+```
+
+A bare value (no JSON) is still read as the `eqarat` id, so the existing secret
+keeps working until AGP is added — but `ticketsSnapshot` fails with
+`No EQARCOM access id for "alghurair"` until it is.
+
+### Known limits
+
+- **It grows.** ~37k tickets a year. End of 2027 is ~74k rows (~5.6 MB gzipped,
+  ~65 MB parsed in the browser) and the Sunday rebuild will outgrow the 540 s
+  ceiling. When it does: move the rebuild onto `ticketsRefresh`'s longer budget
+  with its own Cloud Scheduler job, and split the file per year.
+- A **manual** upload is uncompressed (~32 MB for 2026) against the 50 MB cap in
+  `storage.rules`; it will cross that during 2028.

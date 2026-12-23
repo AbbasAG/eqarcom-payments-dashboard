@@ -7,6 +7,8 @@
 //
 // store: { read(propId) → object|null (null = no file yet), write(propId, object) }
 
+const zlib = require('node:zlib');
+
 const MIN_KEEP_RATIO = 0.5; // fewer than half the saved units looks like a partial response
 const saved = new Map();    // propId -> generatedAt already handled by this instance
 
@@ -62,4 +64,58 @@ function storageStore(bucket) {
   };
 }
 
-module.exports = { saveSnapshot, refreshAll, storageStore, _saved: saved };
+/**
+ * A JSON file in Cloud Storage at a fixed path, optionally gzipped.
+ *
+ * Tickets are stored gzipped: the Service Bookings snapshot is ~32 MB of JSON
+ * but ~3 MB compressed, and the browser decodes Content-Encoding: gzip itself,
+ * so the page needs no change. Reads tolerate either form — a file written by
+ * the manual admin upload is not compressed.
+ *
+ * read(path) resolves to null when the file is not there yet.
+ */
+function jsonStore(bucket, path, { gzip = false } = {}) {
+  const file = () => bucket.file(path);
+  return {
+    path,
+    read: async () => {
+      let buf;
+      try { [buf] = await file().download(); }
+      catch (err) { if (err.code === 404) return null; throw err; }
+      // download() normally transcodes gzip away; if it did not, do it here.
+      if (buf.length > 1 && buf[0] === 0x1f && buf[1] === 0x8b) {
+        try { buf = zlib.gunzipSync(buf); } catch (err) { return null; }
+      }
+      try { return JSON.parse(buf.toString('utf8')); } catch (err) { return null; }
+    },
+    write: async (data) => {
+      const json = JSON.stringify(data);
+      const body = gzip ? zlib.gzipSync(json, { level: 9 }) : Buffer.from(json, 'utf8');
+      await file().save(body, {
+        resumable: false,
+        contentType: 'application/json',
+        ...(gzip ? { gzip: false } : {}),
+        metadata: {
+          cacheControl: 'private, no-store',
+          ...(gzip ? { contentEncoding: 'gzip' } : {})
+        }
+      });
+      return { bytes: body.length, raw: Buffer.byteLength(json) };
+    }
+  };
+}
+
+/**
+ * Shared "don't replace good data with bad" check, the same rule saveSnapshot
+ * applies to units. Returns a reason to skip the write, or null to go ahead.
+ */
+function tooFewToReplace(freshCount, oldCount) {
+  if (!freshCount) return 'empty';
+  if (oldCount && freshCount < oldCount * MIN_KEEP_RATIO) return 'too-few';
+  return null;
+}
+
+module.exports = {
+  saveSnapshot, refreshAll, storageStore, jsonStore, tooFewToReplace,
+  MIN_KEEP_RATIO, _saved: saved
+};

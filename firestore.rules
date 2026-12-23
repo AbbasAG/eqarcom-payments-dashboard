@@ -79,6 +79,19 @@ service cloud.firestore {
       allow write: if isRootAdmin();
     }
 
+    // ── Snapshot status (Service Bookings tickets) ──
+    // system/tickets_snapshot tracks the daily ticket pull:
+    //   { status, mode, startedAt, finishedAt, rows, bytes, coverage, error }
+    // Only admins read it — they are the only ones who can trigger a refresh,
+    // and the error text can name API internals. Everyone else learns how old
+    // the data is from the storage object's own `updated` stamp.
+    // Written only by the functions, through the admin SDK, which bypasses
+    // these rules: no client may write it.
+    match /system/tickets_snapshot {
+      allow read:  if isAdmin();
+      allow write: if false;
+    }
+
     // ── Deny everything else by default ──
     match /{document=**} {
       allow read, write: if false;

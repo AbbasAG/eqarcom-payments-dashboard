@@ -34,6 +34,7 @@ await env.withSecurityRulesDisabled(async (ctx) => {
   await setDoc(doc(db, 'inventory_properties', 'ifza-tower'), { id: 'ifza-tower', name: 'IFZA Tower', apiOrg: 'eqarat' });
   await setDoc(doc(db, 'inventory_properties', 'jvc-10c'), { id: 'jvc-10c', name: 'JVC 10C', apiOrg: 'eqarat' });
   await setDoc(doc(db, 'management_orgs', 'eqarat'), { id: 'eqarat', name: 'Eqarat' });
+  await setDoc(doc(db, 'system', 'tickets_snapshot'), { status: 'done', rows: 37052, mode: 'full' });
   const st = ctx.storage();
   for (const p of ['private/inventory/ifza-tower/units.json', 'private/inventory/jvc-10c/units.json',
                    'private/data.json', 'private/tickets.json', 'private/overview/eqarat/data.json']) {
@@ -100,6 +101,28 @@ await t('admin lists users',                          assertSucceeds(getDocs(col
 await t('admin lists properties',                     assertSucceeds(getDocs(collection(fs(admin), 'inventory_properties'))));
 await t('admin reads any units file',                 assertSucceeds(getBytes(ref(st(admin), 'private/inventory/jvc-10c/units.json'))));
 await t('admin uploads units file',                   assertSucceeds(uploadString(ref(st(admin), 'private/inventory/ifza-tower/units.json'), '{}', 'raw', { contentType: 'application/json' })));
+
+// ── Ticket snapshot: the file stays readable, its status does not ──
+// The snapshot replaces a manual upload, so a Service Bookings user must still
+// be able to read it, and everyone else must still be shut out.
+await t('staff with bookings reads tickets',          assertSucceeds(getBytes(ref(st(staff), 'private/tickets.json'))));
+await t('plain user cannot read tickets',             assertFails(getBytes(ref(st(plain), 'private/tickets.json'))));
+await t('legacy record cannot read tickets',          assertFails(getBytes(ref(st(as('legacy@eq.test', false)), 'private/tickets.json'))));
+await t('signed out: cannot read tickets',            assertFails(getBytes(ref(st(anon), 'private/tickets.json'))));
+await t('admin reads tickets',                        assertSucceeds(getBytes(ref(st(admin), 'private/tickets.json'))));
+
+// Status carries error text and run internals: admins only, and nobody writes it.
+await t('admin reads snapshot status',                assertSucceeds(getDoc(doc(fs(admin), 'system', 'tickets_snapshot'))));
+await t('staff cannot read snapshot status',          assertFails(getDoc(doc(fs(staff), 'system', 'tickets_snapshot'))));
+await t('owner cannot read snapshot status',          assertFails(getDoc(doc(fs(ownerV), 'system', 'tickets_snapshot'))));
+await t('signed out: cannot read snapshot status',    assertFails(getDoc(doc(fs(anon), 'system', 'tickets_snapshot'))));
+await t('admin cannot write snapshot status',         assertFails(setDoc(doc(fs(admin), 'system', 'tickets_snapshot'), { status: 'done' })));
+await t('staff cannot write snapshot status',         assertFails(setDoc(doc(fs(staff), 'system', 'tickets_snapshot'), { status: 'done' })));
+await t('nobody can read another system doc',         assertFails(getDoc(doc(fs(admin), 'system', 'anything_else'))));
+
+// A tenant phone number must not be uploadable in a ticket file by a non-admin.
+await t('staff cannot upload tickets',                assertFails(uploadString(ref(st(staff), 'private/tickets.json'), '[]', 'raw', { contentType: 'application/json' })));
+await t('admin uploads tickets',                      assertSucceeds(uploadString(ref(st(admin), 'private/tickets.json'), '[]', 'raw', { contentType: 'application/json' })));
 
 await env.cleanup();
 console.log(`\n${passed} passed, ${failed} failed`);

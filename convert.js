@@ -145,8 +145,12 @@ function pick(row, ...candidates) {
   return '';
 }
 
-function blobJSON(obj) {
-  return new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
+// `indent` is 2 for the small payment and overview payloads, where a readable
+// file is worth the bytes. Tickets pass 0: a year is ~37k rows, and indenting
+// it adds ~8 MB for nothing, pushing a manual upload towards the 50 MB cap in
+// storage.rules.
+function blobJSON(obj, indent = 2) {
+  return new Blob([JSON.stringify(obj, null, indent)], { type: 'application/json' });
 }
 
 // ──────────────────────────────────────────────────────────────────
@@ -207,16 +211,36 @@ const TICKET_NUMERIC_FIELDS = new Set([
   'Final Amount (AED)', 'Rating',
 ]);
 
+// The columns kept in tickets.json, in this order. Tenant Mobile is excluded
+// on purpose — nothing on the page reads it, so the file holds no phone
+// numbers — while Tenant Name stays because SR Lookup shows it.
+//
+// MUST stay identical to TICKET_FIELDS in functions/tickets.js: the scheduled
+// snapshot and this manual upload write the same file, and a mismatch would
+// make an upload silently change the shape the page reads.
+// functions/tickets.test.js asserts the two lists match.
+const TICKET_FIELDS = [
+  'Ticket No', 'Property', 'Unit No', 'Unit Code', 'Tenant Name',
+  'Category', 'Sub Category', 'Slot Date', 'Slot Time', 'Status', 'Sub Status',
+  'Ticket Type', 'Priority', 'Quantity', 'Original Amount (AED)',
+  'Final Amount (AED)', 'Vat (%)', 'Discount (%)', 'Business Unit', 'Zone',
+  'Service Provider', 'Description', 'Paid',
+  'Requested Date', 'Reached Date', 'Payment Received Date', 'Completed Date',
+  'Closed Date', 'Closing Reason', 'Closed by', 'Rating', 'Low Rating Reason',
+  'Technician Name', 'Ticket Duration', 'Unit Type',
+];
+
 export async function convertTickets(xlsxFile) {
   const rows = await readSheet(xlsxFile);
   if (!rows.length) throw new Error('Tickets workbook appears empty.');
 
-  const paid = rows.filter((r) => String(r['Paid'] ?? '').trim().toLowerCase() === 'yes');
-  const headers = Object.keys(rows[0]); // preserve original column order
-
-  const out = paid.map((r) => {
+  // Every ticket, not just the paid ones: the page needs the full set to show
+  // paid against total, and it applies its own Paid = Yes filter where that is
+  // what a table means. Filtering here would make an upload quietly narrower
+  // than a scheduled snapshot.
+  const out = rows.map((r) => {
     const obj = {};
-    for (const h of headers) {
+    for (const h of TICKET_FIELDS) {
       const v = r[h];
       if (TICKET_DATE_FIELDS.has(h)) {
         obj[h] = fmtDDMMYYYY(v);
@@ -234,7 +258,7 @@ export async function convertTickets(xlsxFile) {
     return obj;
   });
 
-  return { blob: blobJSON(out), count: out.length };
+  return { blob: blobJSON(out, 0), count: out.length };
 }
 
 // ──────────────────────────────────────────────────────────────────
