@@ -24,7 +24,14 @@ const INCREMENTAL_DAYS = 45;
 // books. 60 days covers how far ahead AGP schedules.
 const LOOKAHEAD_DAYS = 60;
 const CHUNK_TIMEOUT_MS = 180000; // a slow month has taken ~71s; leave headroom
-const DEFAULT_CONCURRENCY = 3;
+// Lowered from 3 after a live run: three large responses at once made the
+// endpoint fail on a month it serves fine on its own (see TOO_MANY below).
+const DEFAULT_CONCURRENCY = 2;
+// A chunk that fails under load is retried on its own, after the pool has
+// drained, with a pause between tries. Three tries over ~20s; past that the
+// endpoint is not merely busy and the run should fail with the copy intact.
+const CHUNK_ATTEMPTS = 3;
+const RETRY_BACKOFF_MS = [5000, 15000];
 
 // getAllTickets answers HTTP 400 in two unrelated cases, told apart only by the
 // message. Neither is documented; both were found by calling it.
@@ -33,8 +40,13 @@ const DEFAULT_CONCURRENCY = 3;
 //     routine here: the 60-day look-ahead usually ends in months nothing is
 //     booked in yet. Treated as an empty result, not a failure. Confirmed
 //     against Feb 2027, Mar 2027 and Jan 2030, which all answer identically.
-//   TOO_MANY — the window holds more rows than the endpoint can serialise
-//     (roughly 11k). A real failure: the window has to be split.
+//   TOO_MANY — the endpoint could not serialise the response. The message
+//     points at size, and a wide enough window does fail this way, but it is
+//     NOT purely a row count: on 23 Dec 2026 a live run failed on August 2026,
+//     3,819 rows, which both earlier dry runs had pulled without trouble at
+//     the same concurrency, and which then succeeded on its own moments later.
+//     So treat it as "busy, try again alone" first and "too wide" only if a
+//     retry on its own also fails.
 const EMPTY_WINDOW = /reading 'data'/;
 const TOO_MANY = /content-length/;
 
@@ -246,7 +258,8 @@ async function runPool(chunks, worker, concurrency) {
 async function fetchRange(accessId, chunks, opts = {}) {
   const {
     concurrency = DEFAULT_CONCURRENCY, fetchImpl = fetch, log = () => {},
-    deadline = Infinity, now = () => Date.now()
+    deadline = Infinity, now = () => Date.now(),
+    sleep = (ms) => new Promise((r) => setTimeout(r, ms))
   } = opts;
   // The endpoint's speed varies a lot — a 14-chunk rebuild has taken 93s and
   // has also run past five minutes. A scheduled function is killed at 540s
@@ -257,16 +270,61 @@ async function fetchRange(accessId, chunks, opts = {}) {
     return fetchChunk(accessId, c.start, c.end, fetchImpl);
   };
 
+  // Retry one chunk on its own. The first run of this in production failed on
+  // a single month and re-pulled all fourteen to recover; only the chunk that
+  // failed needs pulling again, and it needs pulling when nothing else is in
+  // flight, which is the condition a sequential redo was really providing.
+  const retryChunk = async (c, firstErr) => {
+    let err = firstErr;
+    for (let attempt = 2; attempt <= CHUNK_ATTEMPTS; attempt++) {
+      const pause = RETRY_BACKOFF_MS[attempt - 2] ?? RETRY_BACKOFF_MS[RETRY_BACKOFF_MS.length - 1];
+      if (now() + pause > deadline) {
+        throw new BudgetError(`ran out of time before retrying ${c.start}..${c.end}`);
+      }
+      await sleep(pause);
+      try {
+        const rows = await call(c);
+        log(`${c.start}..${c.end} succeeded on attempt ${attempt}`);
+        return rows;
+      } catch (e) {
+        if (e instanceof BudgetError) throw e;
+        err = e;
+      }
+    }
+    throw err;
+  };
+
   if (concurrency > 1 && chunks.length > 1) {
+    // Collect failures rather than throwing on the first, so one bad chunk
+    // does not discard the good ones alongside it.
+    const settled = await runPool(chunks, async (c) => {
+      try { return { chunk: c, rows: await call(c) }; } catch (err) {
+        if (err instanceof BudgetError) throw err; // no time left to retry
+        return { chunk: c, err };
+      }
+    }, concurrency);
+
+    const failed = settled.filter((r) => r.err);
+    if (!failed.length) return settled.flatMap((r) => r.rows);
+
+    log(`${failed.length} of ${chunks.length} chunk(s) failed under concurrency `
+      + `(${failed[0].err.message}); retrying those alone`);
+    for (const r of failed) {
+      r.rows = await retryChunk(r.chunk, r.err);
+      delete r.err;
+    }
+    return settled.flatMap((r) => r.rows);
+  }
+
+  const rows = [];
+  for (const c of chunks) {
     try {
-      return (await runPool(chunks, call, concurrency)).flat();
+      rows.push(...await call(c));
     } catch (err) {
-      if (err instanceof BudgetError) throw err; // no time left to retry
-      log(`parallel pull failed (${err.message}); retrying sequentially`);
+      if (err instanceof BudgetError) throw err;
+      rows.push(...await retryChunk(c, err));
     }
   }
-  const rows = [];
-  for (const c of chunks) rows.push(...await call(c));
   return rows;
 }
 
@@ -333,7 +391,8 @@ async function buildSnapshot(deps) {
     accessId, fetchImpl = fetch, log = () => {},
     today = iso(new Date()), existing = null,
     mode = 'full', concurrency = DEFAULT_CONCURRENCY,
-    deadline = Infinity
+    deadline = Infinity, now = () => Date.now(),
+    sleep = (ms) => new Promise((r) => setTimeout(r, ms))
   } = deps;
   if (!accessId) throw new HttpError(500, 'No EQARCOM access id configured for tickets');
 
@@ -343,7 +402,7 @@ async function buildSnapshot(deps) {
   const chunks = monthChunks(window.start, window.end);
   log(`${mode} pull: ${window.start}..${window.end} in ${chunks.length} chunk(s)`);
 
-  const rows = await fetchRange(accessId, chunks, { concurrency, fetchImpl, log, deadline });
+  const rows = await fetchRange(accessId, chunks, { concurrency, fetchImpl, log, deadline, now, sleep });
   const fresh = rows.map(trimTicket);
 
   // An incremental run only ever adds to what is saved; a full rebuild
@@ -368,5 +427,6 @@ module.exports = {
   buildSnapshot, resolveMode, monthChunks, incrementalWindow, horizon, shiftDays,
   fetchChunk, fetchRange, mergeTickets, trimTicket, sortBySlotDate,
   toDate, fmtDDMMYYYY, num, HttpError, BudgetError,
-  TICKET_FIELDS, COVERAGE_START, INCREMENTAL_DAYS, LOOKAHEAD_DAYS
+  TICKET_FIELDS, COVERAGE_START, INCREMENTAL_DAYS, LOOKAHEAD_DAYS,
+  DEFAULT_CONCURRENCY, CHUNK_ATTEMPTS, RETRY_BACKOFF_MS
 };

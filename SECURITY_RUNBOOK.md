@@ -213,8 +213,9 @@ manual upload still works and is the fallback.
 ### Why a snapshot and not a live call
 
 `getAllTickets` takes 48–71 seconds per month of data and fails with HTTP 400
-(`Cannot read properties of undefined (reading 'content-length')`) above roughly
-11k rows, so a year has to be pulled in monthly chunks over several minutes.
+(`Cannot read properties of undefined (reading 'content-length')`) on windows it
+considers too large, so a year has to be pulled in monthly chunks over several
+minutes.
 That cannot happen on a page load — unlike Unit Inventory, which pulls live. The
 page therefore always reads the saved snapshot.
 
@@ -254,7 +255,7 @@ rebuild. Incremental alone would drift.
 
 **Timing, and why there is a budget.** The endpoint's speed varies a lot: two
 full rebuilds of the same data, hours apart, took **93 s** and **333 s** (14
-monthly chunks at concurrency 3). A scheduled function is killed outright at
+monthly chunks). The first production run took **180 s** including a retry. A scheduled function is killed outright at
 540 s with no chance to tidy up, so the run stops pulling at **400 s** and
 raises a `BudgetError`. On a Sunday that means the rebuild is abandoned and a
 cheap incremental run happens instead, so the day still refreshes and the saved
@@ -280,9 +281,15 @@ Neither is documented; both were found by calling it.
     routine here, because the 60-day look-ahead usually ends in months nothing
     is booked in yet. `fetchChunk` returns an empty list for it. Verified
     identical against Feb 2027, Mar 2027 and Jan 2030.
-  - `…(reading 'content-length')` — the window holds **more rows than the
-    endpoint can serialise** (roughly 11k). A real failure; the window must be
-    split. This is why the pull is chunked by month at all.
+  - `…(reading 'content-length')` — the endpoint **could not serialise the
+    response**. The message points at size, and a wide enough window does fail
+    this way, which is why the pull is chunked by month at all. But it is **not
+    purely a row count**: the first production run, 23 Dec 2026, failed on
+    August 2026 — *3,819 rows*, a month both earlier dry runs had pulled without
+    trouble at the same concurrency, and which succeeded on its own moments
+    later. Read it as "busy, try again alone" first and "too wide" only if a
+    retry on its own fails too. An earlier version of this runbook called it a
+    hard ceiling around 11k rows; that was wrong.
 
   Treating every 400 as a failure is the obvious mistake, and it breaks the job
   every single day once a look-ahead is in play.
@@ -310,9 +317,21 @@ is self-healing: delete the status doc and the next run rebuilds from scratch.
 - Nothing is written if the pull is empty, or if the new row count is below half
   the saved count (`tooFewToReplace`, shared with the units snapshot). A bad API
   day leaves the good copy in place and the run is recorded as failed.
-- A chunk that fails aborts the whole run; a partial year is never written.
-- Concurrency is 3. If the API returns 400/429 on a parallel wave the code
-  retries the whole range sequentially — slower, but it completes.
+- A chunk that fails every attempt aborts the whole run; a partial year is
+  never written.
+- **Concurrency is 2, and only the failed chunk is pulled again.** Both numbers
+  come from the first production run. It went out at concurrency 3, August
+  failed, and the code then re-pulled all fourteen chunks sequentially to
+  recover: correct, but it discarded thirteen good chunks to fix one. Now the
+  pool collects failures instead of throwing on the first, and each failed
+  chunk is retried **on its own, after the pool has drained** — which is the
+  condition a sequential redo was really providing — up to `CHUNK_ATTEMPTS`
+  (3) tries with a 5 s then 15 s pause. A retry is skipped if the remaining
+  budget will not cover the pause, so a near-deadline run fails cleanly rather
+  than being killed mid-write.
+- Concurrency 3 is not inherently broken; it ran twice without incident. 2 is
+  simply the setting that stopped provoking the failure, at a cost of roughly a
+  third more wall clock on a rebuild.
 - A run whose instance was killed leaves `status: running`; anything older than
   the refresh timeout is treated as dead so it cannot block later refreshes.
 

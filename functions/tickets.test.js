@@ -6,7 +6,8 @@ const assert = require('node:assert/strict');
 const {
   buildSnapshot, monthChunks, incrementalWindow, horizon, fetchChunk, fetchRange,
   mergeTickets, trimTicket, sortBySlotDate, TICKET_FIELDS, COVERAGE_START,
-  LOOKAHEAD_DAYS, BudgetError, resolveMode
+  LOOKAHEAD_DAYS, BudgetError, resolveMode,
+  DEFAULT_CONCURRENCY, CHUNK_ATTEMPTS, RETRY_BACKOFF_MS
 } = require('./tickets');
 
 // ── helpers ───────────────────────────────────────────────────────
@@ -241,30 +242,119 @@ test('fetchRange returns every chunk in order', async () => {
   assert.deepEqual(rows.map(r => r['Ticket No']), ['2026-01-01', '2026-02-01', '2026-03-01']);
 });
 
-test('fetchRange falls back to sequential when a parallel pull fails', async () => {
+test('only the chunk that failed is pulled again, not the whole range', async () => {
   const chunks = monthChunks('2026-01-01', '2026-03-31');
-  let calls = 0;
-  let inFlight = 0;
+  const pulled = [];
+  const paused = [];
   let sawParallel = false;
+  let inFlight = 0;
   const rows = await fetchRange('id', chunks, {
-    concurrency: 3,
-    fetchImpl: async () => {
-      calls++;
+    concurrency: 2,
+    sleep: async (ms) => { paused.push(ms); },
+    fetchImpl: async (url) => {
+      const start = url.match(/startDate=(\S+?)&/)[1];
+      pulled.push(start);
       inFlight++;
       if (inFlight > 1) sawParallel = true;
       await new Promise(r => setTimeout(r, 1));
       inFlight--;
-      if (calls <= 3) throw new Error('429 slow down'); // the whole parallel wave fails
+      // February fails once under load, the way August 2026 did in production.
+      if (start === '2026-02-01' && pulled.filter(x => x === start).length === 1) {
+        throw new Error("Cannot read properties of undefined (reading 'content-length')");
+      }
+      return ok([row('SR-' + start)]);
+    }
+  });
+  assert.ok(sawParallel, 'the first pass should still run in parallel');
+  assert.equal(pulled.length, 4, 'three chunks plus one retry — not a second full pass');
+  assert.equal(pulled.filter(x => x === '2026-02-01').length, 2, 'only February is pulled twice');
+  assert.equal(rows.length, 3, 'every chunk is present in the result');
+  assert.deepEqual(paused, [RETRY_BACKOFF_MS[0]], 'it waits once, before the retry');
+});
+
+test('the good chunks of a failed pass are kept, not discarded', async () => {
+  // The whole point of collecting failures: a chunk that succeeded under
+  // concurrency is never re-fetched just because a sibling failed.
+  const chunks = monthChunks('2026-01-01', '2026-06-30');
+  const pulled = [];
+  await fetchRange('id', chunks, {
+    concurrency: 2,
+    sleep: async () => {},
+    fetchImpl: async (url) => {
+      const start = url.match(/startDate=(\S+?)&/)[1];
+      pulled.push(start);
+      if (start === '2026-04-01' && pulled.filter(x => x === start).length === 1) {
+        throw new Error('503 busy');
+      }
+      return ok([row('SR-' + start)]);
+    }
+  });
+  assert.equal(pulled.length, 7, 'six chunks and a single retry');
+});
+
+test('a chunk is retried up to CHUNK_ATTEMPTS times, then gives up', async () => {
+  const paused = [];
+  let pulls = 0;
+  await assert.rejects(
+    () => fetchRange('id', monthChunks('2026-01-01', '2026-02-28'), {
+      concurrency: 2,
+      sleep: async (ms) => { paused.push(ms); },
+      fetchImpl: async (url) => {
+        pulls++;
+        if (/startDate=2026-02-01/.test(url)) throw new Error('503 still busy');
+        return ok([row('SR-1')]);
+      }
+    }),
+    /503 still busy/
+  );
+  // January once, February on every attempt.
+  assert.equal(pulls, 1 + CHUNK_ATTEMPTS, 'it stops after CHUNK_ATTEMPTS tries');
+  assert.equal(paused.length, CHUNK_ATTEMPTS - 1, 'one pause before each retry');
+  assert.deepEqual(paused, RETRY_BACKOFF_MS, 'the pause lengthens between tries');
+});
+
+test('a chunk failing alone is still retried when concurrency is 1', async () => {
+  let pulls = 0;
+  const rows = await fetchRange('id', monthChunks('2026-01-01', '2026-01-31'), {
+    concurrency: 1,
+    sleep: async () => {},
+    fetchImpl: async () => {
+      pulls++;
+      if (pulls === 1) throw new Error('503 busy');
       return ok([row('SR-1')]);
     }
   });
-  assert.ok(sawParallel, 'the first attempt should have run in parallel');
-  assert.equal(rows.length, 3, 'the sequential retry should have completed every chunk');
+  assert.equal(pulls, 2);
+  assert.equal(rows.length, 1);
 });
 
-test('fetchRange gives up when the sequential retry also fails', async () => {
+test('a retry is not started when the budget will not cover the pause', async () => {
+  let slept = false;
   await assert.rejects(
     () => fetchRange('id', monthChunks('2026-01-01', '2026-02-28'), {
+      concurrency: 2,
+      // Enough time to fetch, never enough to wait out a backoff.
+      deadline: 1000,
+      now: () => 500,
+      sleep: async () => { slept = true; },
+      fetchImpl: async (url) => {
+        if (/startDate=2026-02-01/.test(url)) throw new Error('503 busy');
+        return ok([row('SR-1')]);
+      }
+    }),
+    (err) => err instanceof BudgetError && /before retrying/.test(err.message)
+  );
+  assert.equal(slept, false, 'it should not burn the remaining budget waiting');
+});
+
+test('the default concurrency is 2, after the live August failure at 3', async () => {
+  assert.equal(DEFAULT_CONCURRENCY, 2);
+});
+
+test('fetchRange gives up when a chunk fails outright', async () => {
+  await assert.rejects(
+    () => fetchRange('id', monthChunks('2026-01-01', '2026-02-28'), {
+      sleep: async () => {},
       fetchImpl: async () => ({ ok: false, status: 500 })
     }),
     /HTTP 500/
@@ -333,7 +423,8 @@ test('buildSnapshot propagates a failed chunk instead of writing a partial year'
   await assert.rejects(
     () => buildSnapshot({
       accessId: 'id', today: '2026-12-23', mode: 'full', concurrency: 1,
-      fetchImpl: async (url) => url.includes('2026-07-01') ? { ok: false, status: 400 } : ok([row('SR-1')])
+      sleep: async () => {},
+    fetchImpl: async (url) => url.includes('2026-07-01') ? { ok: false, status: 400 } : ok([row('SR-1')])
     }),
     /HTTP 400/
   );
